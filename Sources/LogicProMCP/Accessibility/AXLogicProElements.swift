@@ -22,35 +22,71 @@ enum AXLogicProElements {
     /// Find the transport bar area (toolbar/group containing play, stop, record, etc.)
     static func getTransportBar() -> AXUIElement? {
         guard let window = mainWindow() else { return nil }
+        var candidates: [AXUIElement] = []
         if let bar = AXHelpers.findChild(of: window, role: kAXGroupRole, description: "Control Bar") {
-            return bar
+            candidates.append(bar)
         }
         // Legacy fallback: Logic Pro's transport is typically an AXToolbar near the top.
         if let toolbar = AXHelpers.findChild(of: window, role: kAXToolbarRole) {
-            return toolbar
+            candidates.append(toolbar)
         }
         // Legacy fallback: a group with the old identifier.
-        return AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport")
+        if let legacy = AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport") {
+            candidates.append(legacy)
+        }
+        for candidate in candidates where findPlayControl(in: candidate, maxDepth: transportSearchDepth) != nil {
+            return candidate
+        }
+        // Logic Pro 13: locate the Play control anywhere in the window and climb to the
+        // nearest ancestor that also holds the Tempo slider.
+        if let play = findPlayControl(in: window, maxDepth: 12) {
+            var node = play
+            for _ in 0..<10 {
+                guard let parent: AXUIElement = AXHelpers.getAttribute(node, kAXParentAttribute),
+                      !CFEqual(parent, window) else { break }
+                if containsTempoSlider(parent) { return parent }
+                node = parent
+            }
+        }
+        return candidates.first
+    }
+
+    /// Search depth inside the transport bar; generous so nested control-bar layouts still resolve.
+    static let transportSearchDepth = 10
+
+    /// Label of an element: description, falling back to title.
+    static func label(of element: AXUIElement) -> String {
+        AXHelpers.getDescription(element) ?? AXHelpers.getTitle(element) ?? ""
+    }
+
+    private static func findPlayControl(in root: AXUIElement, maxDepth: Int) -> AXUIElement? {
+        let checkboxes = AXHelpers.findAllDescendants(of: root, role: kAXCheckBoxRole, maxDepth: maxDepth)
+        return checkboxes.first { label(of: $0).lowercased() == "play" }
+    }
+
+    private static func containsTempoSlider(_ element: AXUIElement) -> Bool {
+        AXHelpers.findAllDescendants(of: element, role: kAXSliderRole, maxDepth: transportSearchDepth)
+            .contains { label(of: $0).lowercased() == "tempo" }
     }
 
     /// Find a specific transport control by its title or description.
     static func findTransportButton(named name: String) -> AXUIElement? {
         guard let transport = getTransportBar() else { return nil }
         if let checkbox = AXHelpers.findDescendant(
-            of: transport, role: kAXCheckBoxRole, description: name, maxDepth: 4
+            of: transport, role: kAXCheckBoxRole, description: name, maxDepth: transportSearchDepth
         ) {
             return checkbox
         }
         if let checkbox = AXHelpers.findDescendant(
-            of: transport, role: kAXCheckBoxRole, title: name, maxDepth: 4
+            of: transport, role: kAXCheckBoxRole, title: name, maxDepth: transportSearchDepth
         ) {
             return checkbox
         }
         // Legacy fallback: AXButton.
-        if let button = AXHelpers.findDescendant(of: transport, role: kAXButtonRole, title: name) {
+        if let button = AXHelpers.findDescendant(of: transport, role: kAXButtonRole, title: name, maxDepth: transportSearchDepth) {
             return button
         }
-        let buttons = AXHelpers.findAllDescendants(of: transport, role: kAXButtonRole, maxDepth: 4)
+        let buttons = AXHelpers.findAllDescendants(of: transport, role: kAXButtonRole, maxDepth: transportSearchDepth)
         for button in buttons {
             if AXHelpers.getDescription(button) == name {
                 return button

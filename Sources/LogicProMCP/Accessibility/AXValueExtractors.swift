@@ -121,7 +121,7 @@ enum AXValueExtractors {
         var resolvedCycle = false
         var resolvedMetronome = false
 
-        let checkboxes = AXHelpers.findAllDescendants(of: transport, role: kAXCheckBoxRole, maxDepth: 4)
+        let checkboxes = AXHelpers.findAllDescendants(of: transport, role: kAXCheckBoxRole, maxDepth: AXLogicProElements.transportSearchDepth)
         for checkbox in checkboxes {
             let desc = AXHelpers.getDescription(checkbox) ?? AXHelpers.getTitle(checkbox) ?? ""
             let pressed = extractCheckboxState(checkbox) ?? extractButtonState(checkbox) ?? false
@@ -143,7 +143,7 @@ enum AXValueExtractors {
         }
 
         // Legacy fallback: resolve only controls absent from the Logic Pro 12 checkbox tree.
-        let buttons = AXHelpers.findAllDescendants(of: transport, role: kAXButtonRole, maxDepth: 4)
+        let buttons = AXHelpers.findAllDescendants(of: transport, role: kAXButtonRole, maxDepth: AXLogicProElements.transportSearchDepth)
         for button in buttons {
             let desc = AXHelpers.getDescription(button) ?? AXHelpers.getTitle(button) ?? ""
             let pressed = extractButtonState(button) ?? false
@@ -164,7 +164,7 @@ enum AXValueExtractors {
             }
         }
 
-        let sliders = AXHelpers.findAllDescendants(of: transport, role: kAXSliderRole, maxDepth: 4)
+        let sliders = AXHelpers.findAllDescendants(of: transport, role: kAXSliderRole, maxDepth: AXLogicProElements.transportSearchDepth)
         var resolvedTempo = false
         var resolvedPosition = false
         var bar: Int?
@@ -173,7 +173,7 @@ enum AXValueExtractors {
         var tick: Int?
         for slider in sliders {
             guard let value = extractSliderValue(slider) else { continue }
-            switch AXHelpers.getDescription(slider)?.lowercased() {
+            switch AXLogicProElements.label(of: slider).lowercased() {
             case "tempo":
                 state.tempo = value
                 resolvedTempo = true
@@ -184,13 +184,14 @@ enum AXValueExtractors {
             default: break
             }
         }
-        if let bar, let beat, let division, let tick {
-            state.position = "\(bar).\(beat).\(division).\(tick)"
+        // Logic Pro 13's compact display may expose only bar and beat.
+        if let bar, let beat {
+            state.position = "\(bar).\(beat).\(division ?? 1).\(tick ?? 1)"
             resolvedPosition = true
         }
 
         // Legacy fallback: text-based tempo and position.
-        let texts = AXHelpers.findAllDescendants(of: transport, role: kAXStaticTextRole, maxDepth: 4)
+        let texts = AXHelpers.findAllDescendants(of: transport, role: kAXStaticTextRole, maxDepth: AXLogicProElements.transportSearchDepth)
         for text in texts {
             guard let value = extractTextValue(text) else { continue }
             let desc = AXHelpers.getDescription(text) ?? ""
