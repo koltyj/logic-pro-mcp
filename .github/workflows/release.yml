@@ -9,7 +9,32 @@ permissions:
   id-token: write
 
 jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.3-noble
+    env:
+      STATIC_SDK_URL: https://download.swift.org/swift-6.4.3-release/static-sdk/swift-6.4.3-RELEASE/swift-6.4.3-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+      STATIC_SDK_SHA256: 529e6982974de78793c8348c1459105a772f54b464a51edf074e5b9c4bfe7c73
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the Linux listing binaries
+        run: |
+          set -euo pipefail
+          swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_SHA256"
+          for arch in x86_64 aarch64; do
+            swift build -c release --product logic-pro-mcp-listing \
+              --swift-sdk "$arch-swift-linux-musl" --build-path ".build/$arch" -Xlinker -s
+            cp ".build/$arch/release/logic-pro-mcp-listing" "logic-pro-mcp-listing-linux-$arch"
+          done
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: logic-pro-mcp-listing-linux-*
+
   build:
+    needs: linux
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
@@ -30,6 +55,10 @@ jobs:
           [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
           chmod +x LogicProMCP
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: linux
+
       - name: Package
         run: |
           set -euo pipefail
@@ -44,7 +73,7 @@ jobs:
           npx -y @anthropic-ai/mcpb@2.1.2 pack bundle logic-pro-mcp.mcpb
           shasum -a 256 LogicProMCP-macOS-universal.tar.gz > SHA256SUMS.txt
           shasum -a 256 LogicProMCP >> SHA256SUMS.txt
-          shasum -a 256 logic-pro-mcp.mcpb >> SHA256SUMS.txt
+          shasum -a 256 logic-pro-mcp.mcpb logic-pro-mcp-listing-linux-* >> SHA256SUMS.txt
           sha="$(shasum -a 256 logic-pro-mcp.mcpb | cut -d' ' -f1)"
           jq --arg sha "$sha" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/logic-pro-mcp.mcpb" \
             '.packages[0].fileSha256 = $sha | .packages[0].identifier = $url' server.json > server.release.json
@@ -57,6 +86,8 @@ jobs:
             LogicProMCP
             LogicProMCP-macOS-universal.tar.gz
             logic-pro-mcp.mcpb
+            logic-pro-mcp-listing-linux-x86_64
+            logic-pro-mcp-listing-linux-aarch64
             SHA256SUMS.txt
 
       - name: Publish to the MCP registry

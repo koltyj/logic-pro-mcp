@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.3 - 2026-12-03
+
+### Added
+
+- `logic-pro-mcp-listing-linux-x86_64` and `-aarch64` on each release: a Linux build that lists the same 9 tools and 7 resources, so directories such as Glama can inspect and score them. It can't control Logic, so every tool call returns an error that points to the macOS install.
+- Every tool now has a title, MCP annotations (read-only, destructive, open-world), a `command` enum, and descriptions of each parameter.
+
+### Changed
+
+- Tool descriptions say when to use each tool, which tool to use instead, and what each command changes in Logic.
+- Removed commands that always failed: `logic_mixer` set_send, set_output, set_input, toggle_eq, reset_strip, insert_plugin and bypass_plugin; `logic_navigate` goto_bar, goto_marker, delete_marker, rename_marker and set_zoom; `logic_edit` normalize; `logic_project` bounce; `logic_tracks` create_external_midi. None had a working route to Logic. A test now checks that each tool lists exactly the commands its code handles.
+
 ## 0.2.2 - 2026-12-03
 
 ### Added

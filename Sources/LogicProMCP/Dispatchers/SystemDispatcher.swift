@@ -2,32 +2,6 @@ import Foundation
 import MCP
 
 struct SystemDispatcher {
-    static let tool = Tool(
-        name: "logic_system",
-        description: """
-            Diagnostics and help for the Logic Pro MCP server. \
-            Commands: health, permissions, refresh_cache, help. \
-            Params by command: \
-            help -> { category: String } (returns full param docs for a dispatcher); \
-            refresh_cache -> {} (force AX re-poll); \
-            Others -> {}
-            """,
-        inputSchema: .object([
-            "type": .string("object"),
-            "properties": .object([
-                "command": .object([
-                    "type": .string("string"),
-                    "description": .string("System command to execute"),
-                ]),
-                "params": .object([
-                    "type": .string("object"),
-                    "description": .string("Command-specific parameters"),
-                ]),
-            ]),
-            "required": .array([.string("command")]),
-        ])
-    )
-
     static func handle(
         command: String,
         params: [String: Value],
@@ -119,7 +93,6 @@ struct SystemDispatcher {
                   create_audio      -> {} — New audio track
                   create_instrument -> {} — New software instrument track
                   create_drummer    -> {} — New Drummer track
-                  create_external_midi -> {} — New external MIDI track
                   delete            -> { index: Int }
                   duplicate         -> { index: Int }
                   rename            -> { index: Int, name: String }
@@ -158,14 +131,7 @@ struct SystemDispatcher {
                 logic_mixer commands:
                   set_volume        -> { track: Int, value: Float } (0.0-1.0)
                   set_pan           -> { track: Int, value: Float } (-1.0 to 1.0)
-                  set_send          -> { track: Int, bus: Int, value: Float }
-                  set_output        -> { track: Int, output: String }
-                  set_input         -> { track: Int, input: String }
                   set_master_volume -> { value: Float }
-                  toggle_eq         -> { track: Int }
-                  reset_strip       -> { track: Int }
-                  insert_plugin     -> { track: Int, slot: Int, name: String }
-                  bypass_plugin     -> { track: Int, slot: Int, bypassed: Bool }
 
                 Read state via resource: logic://mixer
                 """
@@ -203,22 +169,16 @@ struct SystemDispatcher {
                   join              -> {} — Join selected regions
                   quantize          -> { value: String } ("1/4", "1/8", "1/16")
                   bounce_in_place   -> {} — Bounce selection to audio
-                  normalize         -> {} — Normalize audio
                   duplicate         -> {} — Duplicate selection
                 """
 
         case "navigate":
             return """
                 logic_navigate commands:
-                  goto_bar          -> { bar: Int }
-                  goto_marker       -> { index: Int } or { name: String }
-                  create_marker     -> { name: String }
-                  delete_marker     -> { index: Int }
-                  rename_marker     -> { index: Int, name: String }
-                  zoom_to_fit       -> {}
-                  set_zoom          -> { level: String } ("in", "out", "fit")
                   toggle_view       -> { view: String } (mixer, piano_roll, score,
                                        step_editor, library, inspector, automation)
+                  zoom_to_fit       -> {}
+                  create_marker     -> { name: String } — At the playhead
                 """
 
         case "project":
@@ -229,7 +189,6 @@ struct SystemDispatcher {
                   save              -> {} — Save current project
                   save_as           -> { path: String } — Save to new path
                   close             -> {} — Close project
-                  bounce            -> {} — Open bounce dialog
                   launch            -> {} — Launch Logic Pro
                   quit              -> {} — Quit Logic Pro
 
@@ -257,11 +216,11 @@ struct SystemDispatcher {
                   logic_organize   — Rename, color and stack a whole session in one call
                   logic_transport  — Transport control (play, stop, record, tempo...)
                   logic_tracks     — Tracks (create, rename, color, stacks, mute, solo, arm...)
-                  logic_mixer      — Mixer control (volume, pan, plugins...)
+                  logic_mixer      — Mixer levels (volume, pan, master)
                   logic_midi       — MIDI operations (notes, CC, MMC...)
                   logic_edit       — Editing (undo, cut, quantize...)
-                  logic_navigate   — Navigation + views (markers, zoom, toggle views...)
-                  logic_project    — Project lifecycle (open, save, bounce...)
+                  logic_navigate   — Views, zoom and markers
+                  logic_project    — Project lifecycle (open, save, close...)
                   logic_system     — Diagnostics + help
 
                 Resources (reads — zero tool cost):

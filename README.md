@@ -91,11 +91,11 @@ Each command routes through the fastest available channel, with automatic fallba
 | `logic_organize` | Rename, color and stack the whole session | `logic_organize({params: {dry_run: true}})` |
 | `logic_tracks` | select, create_audio, rename, **set_color**, **create_stack**, **flatten_stack**, **stack_add**, **stack_remove**, mute, solo, arm... | `logic_tracks("set_color", {indices: [2], color: 5})` |
 | `logic_transport` | play, stop, record, set_tempo, goto_position... | `logic_transport("set_tempo", {tempo: 140})` |
-| `logic_mixer` | set_volume, set_pan, insert_plugin, bypass_plugin... | `logic_mixer("set_volume", {track: 0, value: 0.8})` |
+| `logic_mixer` | set_volume, set_pan, set_master_volume | `logic_mixer("set_volume", {track: 0, value: 0.8})` |
 | `logic_midi` | send_note, send_cc, send_chord, mmc_play... | `logic_midi("send_note", {note: 60, velocity: 100, channel: 1, duration_ms: 500})` |
 | `logic_edit` | undo, redo, cut, copy, paste, quantize, split... | `logic_edit("quantize", {value: "1/16"})` |
-| `logic_navigate` | goto_bar, create_marker, toggle_view, set_zoom... | `logic_navigate("toggle_view", {view: "mixer"})` |
-| `logic_project` | new, open, save, bounce, launch, quit | `logic_project("open", {path: "/path/to/song.logicx"})` |
+| `logic_navigate` | toggle_view, zoom_to_fit, create_marker | `logic_navigate("toggle_view", {view: "mixer"})` |
+| `logic_project` | new, open, save, save_as, close, launch, quit | `logic_project("open", {path: "/path/to/song.logicx"})` |
 | `logic_system` | health, permissions, refresh_cache, help | `logic_system("help", {category: "transport"})` |
 
 ### Resources (7 URIs — zero context cost)

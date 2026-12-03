@@ -2,40 +2,6 @@ import Foundation
 import MCP
 
 struct MIDIDispatcher {
-    static let tool = Tool(
-        name: "logic_midi",
-        description: """
-            MIDI operations in Logic Pro. \
-            Commands: send_note, send_chord, send_cc, send_program_change, \
-            send_pitch_bend, send_aftertouch, send_sysex, \
-            create_virtual_port, mmc_play, mmc_stop, mmc_record, mmc_locate. \
-            Params by command: \
-            send_note -> { note: Int, velocity: Int, channel: Int, duration_ms: Int }; \
-            send_chord -> { notes: [Int], velocity: Int, channel: Int, duration_ms: Int }; \
-            send_cc -> { controller: Int, value: Int, channel: Int }; \
-            send_program_change -> { program: Int, channel: Int }; \
-            send_pitch_bend -> { value: Int, channel: Int } (-8192 to 8191); \
-            send_aftertouch -> { value: Int, channel: Int }; \
-            send_sysex -> { bytes: [Int] } or { data: String } (hex); \
-            mmc_locate -> { time: "HH:MM:SS:FF" }; \
-            create_virtual_port -> { name: String }
-            """,
-        inputSchema: .object([
-            "type": .string("object"),
-            "properties": .object([
-                "command": .object([
-                    "type": .string("string"),
-                    "description": .string("MIDI command to execute"),
-                ]),
-                "params": .object([
-                    "type": .string("object"),
-                    "description": .string("Command-specific parameters"),
-                ]),
-            ]),
-            "required": .array([.string("command")]),
-        ])
-    )
-
     static func handle(
         command: String,
         params: [String: Value],

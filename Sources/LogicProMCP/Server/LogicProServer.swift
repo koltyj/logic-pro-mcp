@@ -1,4 +1,5 @@
 import Foundation
+import LogicProCatalog
 import MCP
 
 /// Main MCP server for Logic Pro integration.
@@ -19,8 +20,8 @@ actor LogicProServer {
 
     init() {
         self.server = Server(
-            name: ServerConfig.serverName,
-            version: ServerConfig.serverVersion,
+            name: ServerInfo.name,
+            version: ServerInfo.version,
             capabilities: .init(
                 resources: .init(subscribe: false, listChanged: false),
                 tools: .init(listChanged: false)
@@ -48,20 +49,8 @@ actor LogicProServer {
     // MARK: - Tool Registration (9 dispatchers)
 
     private func registerTools() async {
-        let allTools: [Tool] = [
-            TransportDispatcher.tool,
-            OrganizeDispatcher.tool,
-            TrackDispatcher.tool,
-            MixerDispatcher.tool,
-            MIDIDispatcher.tool,
-            EditDispatcher.tool,
-            NavigateDispatcher.tool,
-            ProjectDispatcher.tool,
-            SystemDispatcher.tool,
-        ]
-
         await server.withMethodHandler(ListTools.self) { _ in
-            ListTools.Result(tools: allTools)
+            ListTools.Result(tools: LogicProTools.all)
         }
 
         // Capture for closures
@@ -184,7 +173,7 @@ actor LogicProServer {
         await registerResources()
 
         Log.info(
-            "Starting \(ServerConfig.serverName) v\(ServerConfig.serverVersion) — 9 tools, 7 resources",
+            "Starting \(ServerInfo.name) v\(ServerInfo.version) — 9 tools, 7 resources",
             subsystem: "server"
         )
 

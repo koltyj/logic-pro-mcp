@@ -2,33 +2,6 @@ import Foundation
 import MCP
 
 struct OrganizeDispatcher {
-    static let tool = Tool(
-        name: "logic_organize",
-        description: """
-            Clean up a whole Logic Pro session in one call: tidy track names, color every \
-            track by instrument group, and gather each group into a track stack. Groups: \
-            vocals, drums, bass, guitars, keys, orchestral, synths, fx, other. \
-            Params (all optional): \
-            dry_run: Bool (default false; true returns the plan without touching Logic); \
-            rename / color / stack: Bool (default true; turn a step off); \
-            stack_kind: "folder"|"summing" (default "folder"); \
-            names: { "<index>": "New Name" } (exact names for some tracks); \
-            categories: { "<index>": "<group>" } (fix a track's group); \
-            colors: { "<group>": Int } (palette swatch per group). \
-            Groups with one track are colored but not stacked. Run dry_run first on a \
-            new session, then call again with the same params to apply.
-            """,
-        inputSchema: .object([
-            "type": .string("object"),
-            "properties": .object([
-                "params": .object([
-                    "type": .string("object"),
-                    "description": .string("Optional organize settings"),
-                ]),
-            ]),
-        ])
-    )
-
     struct Options {
         var dryRun = false
         var rename = true
