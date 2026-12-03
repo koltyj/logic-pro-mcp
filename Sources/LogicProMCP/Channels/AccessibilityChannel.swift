@@ -234,6 +234,12 @@ actor AccessibilityChannel: Channel {
     /// success, otherwise why Logic did not take it. Color and stack commands
     /// act on the selection, so they must never run on an unconfirmed one.
     private func selectTracks(_ indices: [Int]) async -> String? {
+        if let app = AXLogicProElements.appRoot() {
+            let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
+            if windows.contains(where: { AXHelpers.getAttribute($0, kAXModalAttribute) == true }) {
+                return "Logic is showing a dialog (for example \"Number of MIDI ports changed\" after this server starts). Close it in Logic, then try again."
+            }
+        }
         guard let rail = AXLogicProElements.getTrackHeaders() else {
             return "Cannot locate the track list. Is a project open?"
         }
