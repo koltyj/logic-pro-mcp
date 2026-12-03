@@ -407,9 +407,11 @@ actor AccessibilityChannel: Channel {
             return .error("Logic's color palette did not open")
         }
         let cells = AXHelpers.findAllDescendants(of: palette, maxDepth: 4)
-            .filter { AXHelpers.getChildCount($0) == 0 && Self.actions($0).contains(kAXPressAction) }
-        let swatches = SessionOrganizer.paletteSwatches(cells.compactMap { cell in
-            AXHelpers.frame(cell).map { (cell, $0.origin) }
+            .filter { AXHelpers.getChildren($0).isEmpty && Self.actions($0).contains(kAXPressAction) }
+        let swatches = SessionOrganizer.paletteSwatches(cells.compactMap { cell -> (AXUIElement, CGPoint)? in
+            guard let value: AXValue = AXHelpers.getAttribute(cell, kAXPositionAttribute) else { return nil }
+            var origin = CGPoint.zero
+            return AXValueGetValue(value, .cgPoint, &origin) ? (cell, origin) : nil
         })
         guard swatches.indices.contains(color - 1) else {
             return .error("Logic's palette has \(swatches.count) colors; choose 1-\(swatches.count)")
