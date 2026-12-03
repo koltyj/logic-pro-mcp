@@ -144,6 +144,12 @@ swift build -c release
 claude mcp add --scope user logic-pro -- LogicProMCP
 ```
 
+### Claude Desktop (One-Click Bundle)
+
+Download `logic-pro-mcp.mcpb` from the [latest release](https://github.com/koltyj/logic-pro-mcp/releases/latest) and double-click it. Claude Desktop installs it as an extension. You don't need the binary or the config below.
+
+The server is also listed in the [official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.koltyj/logic-pro-mcp`.
+
 ### Claude Desktop (Manual Config)
 
 Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:

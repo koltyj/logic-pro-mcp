@@ -1,44 +1,30 @@
 {
+  "manifest_version": "0.3",
   "name": "logic-pro-mcp",
-  "display_name": "Logic Pro MCP Server",
-  "description": "Organize and control Logic Pro from AI assistants. One call renames, colors and stacks a whole session. 9 dispatcher tools + 7 resources across 5 native macOS channels.",
-  "version": "0.2.1",
-  "author": "Kolton Jacobs",
-  "license": "MIT",
+  "display_name": "Logic Pro MCP",
+  "version": "0.2.2",
+  "description": "Organize Logic Pro sessions from Claude: one call renames, colors and stacks every track. Plus transport, mixer, MIDI and project control.",
+  "long_description": "logic_organize sorts every track into a group by its name (drums, bass, vocals, guitars, keys, orchestral, synths, fx), cleans up names like Audio_14.wav, gives each group its own color, and puts each group into a folder or summing track stack. Logic must be running on macOS 14 or later, with Accessibility and Automation permission granted.",
+  "author": { "name": "Kolton Jacobs", "url": "https://github.com/koltyj" },
+  "repository": { "type": "git", "url": "https://github.com/koltyj/logic-pro-mcp" },
   "homepage": "https://github.com/koltyj/logic-pro-mcp",
-  "repository": "https://github.com/koltyj/logic-pro-mcp",
-  "platforms": ["macos"],
-  "runtime": "native",
-  "installation": {
-    "macos": {
-      "command": "LogicProMCP",
-      "args": [],
-      "download_url": "https://github.com/koltyj/logic-pro-mcp/releases/latest/download/LogicProMCP",
-      "install_path": "/usr/local/bin/LogicProMCP"
-    }
+  "license": "MIT",
+  "keywords": ["logic-pro", "music-production", "daw", "track-color", "track-stacks", "session-organization", "midi", "macos"],
+  "server": {
+    "type": "binary",
+    "entry_point": "server/LogicProMCP",
+    "mcp_config": { "command": "${__dirname}/server/LogicProMCP", "args": [] }
   },
-  "permissions": [
-    "accessibility",
-    "automation"
-  ],
   "tools": [
-    "logic_organize",
-    "logic_transport",
-    "logic_tracks",
-    "logic_mixer",
-    "logic_midi",
-    "logic_edit",
-    "logic_navigate",
-    "logic_project",
-    "logic_system"
+    { "name": "logic_organize", "description": "Rename, color and stack every track in the session in one call" },
+    { "name": "logic_tracks", "description": "Select, create, rename, color, stack, mute, solo and arm tracks" },
+    { "name": "logic_transport", "description": "Play, stop, record, tempo and position" },
+    { "name": "logic_mixer", "description": "Volume, pan and plug-ins" },
+    { "name": "logic_midi", "description": "Send notes, chords, CC and MMC" },
+    { "name": "logic_edit", "description": "Undo, redo, cut, copy, paste, quantize and split" },
+    { "name": "logic_navigate", "description": "Go to bars and markers, zoom and switch views" },
+    { "name": "logic_project", "description": "New, open, save, bounce, launch and quit" },
+    { "name": "logic_system", "description": "Health, permissions and help" }
   ],
-  "resources": [
-    "logic://transport/state",
-    "logic://tracks",
-    "logic://tracks/{index}",
-    "logic://mixer",
-    "logic://project/info",
-    "logic://midi/ports",
-    "logic://system/health"
-  ]
+  "compatibility": { "platforms": ["darwin"] }
 }
