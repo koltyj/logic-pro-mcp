@@ -5,6 +5,8 @@ actor SerialGate {
     private var busy = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
+    var waitingCount: Int { waiters.count }
+
     /// Runs `work` in turn, or returns `cancelled` without running it if the
     /// caller's task was cancelled while it waited.
     func run<T: Sendable>(cancelled: @autoclosure () -> T, _ work: @Sendable () async -> T) async -> T {

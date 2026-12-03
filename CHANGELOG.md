@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Docs
+
+- README says who the organize tool is for and compares it with EasyColor, Logic 13's Assistant and the two most-starred other Logic MCP servers.
+- GitHub description and topics now name track colors, track stacks and session organization.
+
 ## 0.2.1 - 2026-12-03
 
 ### Fixed
