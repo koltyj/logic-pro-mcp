@@ -10,6 +10,9 @@ actor StateCache {
     private(set) var markers: [MarkerState] = []
     private(set) var project = ProjectInfo()
     private(set) var automationMode = AutomationMode.off
+    /// Colors this server assigned, by track name. Logic does not expose track
+    /// color to Accessibility, so this is the only color source for track reads.
+    private(set) var assignedColors: [String: Int] = [:]
 
     /// Timestamp of last tool call — drives adaptive poll intervals.
     private(set) var lastToolAccess: Date = .distantPast
@@ -40,8 +43,38 @@ actor StateCache {
         transport = state
     }
 
+    /// Colors are remembered by track name, so a name shared by several tracks
+    /// can't say which one was colored; those tracks report no color.
     func updateTracks(_ newTracks: [TrackState]) {
-        tracks = newTracks
+        let counts = Dictionary(newTracks.map { ($0.name, 1) }, uniquingKeysWith: +)
+        // Once a name is shared, no one can say which track the saved color belonged to.
+        for (name, count) in counts where count > 1 { assignedColors.removeValue(forKey: name) }
+        tracks = newTracks.map { track in
+            var track = track
+            if counts[track.name] == 1 { track.color = track.color ?? assignedColors[track.name] }
+            return track
+        }
+    }
+
+    func recordAssignedColor(_ color: Int, forTrackNamed name: String) {
+        guard tracks.filter({ $0.name == name }).count == 1 else {
+            assignedColors.removeValue(forKey: name)
+            return
+        }
+        assignedColors[name] = color
+        tracks = tracks.map { track in
+            var track = track
+            if track.name == name { track.color = color }
+            return track
+        }
+    }
+
+    /// Carry a recorded color over to a track's new name.
+    func renameAssignedColor(from oldName: String, to newName: String) {
+        guard oldName != newName, let color = assignedColors.removeValue(forKey: oldName) else { return }
+        let others = tracks.filter { $0.name == oldName || $0.name == newName }.count
+        // Move the color only if exactly one track had the old name and none has the new one.
+        if others == 1 { assignedColors[newName] = color } else { assignedColors.removeValue(forKey: newName) }
     }
 
     func updateTrack(at index: Int, mutator: (inout TrackState) -> Void) {

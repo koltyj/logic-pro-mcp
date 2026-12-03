@@ -156,6 +156,17 @@ enum AXHelpers {
         return value
     }
 
+    /// Screen frame from AXPosition and AXSize.
+    static func frame(_ element: AXUIElement) -> CGRect? {
+        guard let positionValue: AXValue = getAttribute(element, kAXPositionAttribute),
+              let sizeValue: AXValue = getAttribute(element, kAXSizeAttribute) else { return nil }
+        var origin = CGPoint.zero
+        var size = CGSize.zero
+        guard AXValueGetValue(positionValue, .cgPoint, &origin),
+              AXValueGetValue(sizeValue, .cgSize, &size) else { return nil }
+        return CGRect(origin: origin, size: size)
+    }
+
     /// Get the description of an element (kAXDescriptionAttribute).
     static func getDescription(_ element: AXUIElement) -> String? {
         getAttribute(element, kAXDescriptionAttribute)

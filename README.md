@@ -5,15 +5,56 @@
 [![MCP SDK 0.12](https://img.shields.io/badge/MCP_SDK-0.12-blue.svg)](https://github.com/modelcontextprotocol/swift-sdk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Bidirectional, stateful control of Logic Pro from AI assistants. Combines **5 native macOS control channels** (CoreMIDI, Accessibility, CGEvent, AppleScript, OSC) into a single MCP server with smart routing, fallback chains, and sub-millisecond transport latency.
+Organize and control Logic Pro from AI assistants. One call renames, colors and stacks every track in a session. The server drives Logic through **5 native macOS control channels** (CoreMIDI, Accessibility, CGEvent, AppleScript, OSC) with routing and fallback between them.
 
-**8 tools, 7 resources, ~3k context tokens.** Not 100+ individual tools.
+**9 tools, 7 resources, ~3k context tokens.** Not 100+ individual tools.
+
+## Organize a session in one call
+
+```
+logic_organize({})                            # rename + color + stack everything
+logic_organize({params: {dry_run: true}})     # show the plan, change nothing
+```
+
+`logic_organize` reads the track list and sorts each track into a group by its name: **drums, bass, vocals, guitars, keys, orchestral, synths, fx**, or other. Then it:
+
+1. **Renames.** Strips `.wav`/`.aif` extensions, underscores and Logic's `copy` suffixes ("Lead_Vox_01.wav" becomes "Lead Vox 01").
+2. **Colors.** Gives each group its own Logic palette color.
+3. **Stacks.** Puts every group (except other) with 2 or more loose tracks into a named track stack ("Drums", "Vocals"...). Folder stacks by default, summing stacks with `stack_kind: "summing"`.
+
+You can fix anything it gets wrong in the same call, inside `params`: `names: {"3": "Kick In"}`, `categories: {"7": "fx"}`, `colors: {"drums": 2}`, or switch a step off with `rename: false`, `color: false` or `stack: false`. If a step fails, it stops and reports what it already did.
+
+### What's supported
+
+| Feature | Command |
+|---------|---------|
+| Rename + color + stack a whole session | `logic_organize` |
+| Set track color (one track or many) | `logic_tracks("set_color", {indices: [0, 1], color: 3})` |
+| Read track colors | `logic://tracks` (each track has `color`) |
+| Create a folder or summing stack | `logic_tracks("create_stack", {indices: [2, 3, 4], kind: "folder", name: "Drums"})` |
+| Ungroup a stack | `logic_tracks("flatten_stack", {index: 2})` |
+| Add tracks to / remove tracks from a folder stack | `logic_tracks("stack_add", {stack: 2, indices: [7]})` |
+| Read stack membership | `logic://tracks` (each track has `isStack` and Logic's track `number`; a closed stack's tracks are the numbers it skips) |
+| Rename a track | `logic_tracks("rename", {index: 0, name: "Kick"})` |
+
+Notes on how these work:
+
+- **Colors are numbered 1 to 96.** Logic's color palette has 4 rows of 24 swatches. Number 1 is the top-left swatch, and the count goes left to right, top row first. The top row has the brightest colors.
+- **Color readback is limited.** Logic does not report a track's color to Accessibility. `logic://tracks` shows the colors this server set; colors set by hand in Logic show as `null`.
+- **Adding to or removing from a stack** works by ungrouping the folder stack and stacking the new set of tracks again, because Logic has no "move into stack" command.
+- **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them, because ungrouping a summing stack deletes its channel strip and plugins.
+- **One command at a time.** Track and organize calls queue behind each other, so two calls sent at once can't act on each other's selection.
+- **Stack membership** comes from Logic's track numbers. A closed stack hides its tracks, so they show up as the numbers it skips. `stack_add`, `stack_remove` and `logic_organize` close open stacks first.
+- **Tested in Logic Pro 13.** Every command here was run against a real Logic 13 project. Other versions may name their menus or dialogs differently. If something doesn't match, the command stops and says what it couldn't find, without changing anything else.
+- **Show the Mixer.** Logic 13 only accepts track selection from the Mixer, so keep the Mixer open in the main window (press X in Logic). If selection still fails, select the tracks yourself and pass `use_selection: true`.
+- **Logic comes to the front.** Logic greys out its color and stack commands while it's in the background, so these commands bring it forward. Picking a color and opening or closing a stack use a real mouse click, because Logic ignores Accessibility presses on those controls. The pointer goes back where it was.
+- **Close Logic's dialogs first.** Starting the server adds MIDI ports, and Logic answers with a "Number of MIDI ports changed" alert that blocks every command until you close it.
 
 ## How It Works
 
 ```
-Claude ──── 8 dispatcher tools ──── logic_transport("play", {})
-         │                           logic_tracks("mute", {track: 3})
+Claude ──── 9 dispatcher tools ──── logic_organize({})
+         │                           logic_tracks("set_color", {indices: [3], color: 2})
          │  7 MCP resources ──────── logic://transport/state
          │  (zero tool cost)         logic://tracks
          ▼
@@ -29,12 +70,13 @@ Each command routes through the fastest available channel, with automatic fallba
 
 ## Tools & Resources
 
-### Tools (8 dispatchers — all actions)
+### Tools (9 dispatchers, all actions)
 
 | Tool | Commands | Examples |
 |------|----------|----------|
+| `logic_organize` | Rename, color and stack the whole session | `logic_organize({params: {dry_run: true}})` |
+| `logic_tracks` | select, create_audio, rename, **set_color**, **create_stack**, **flatten_stack**, **stack_add**, **stack_remove**, mute, solo, arm... | `logic_tracks("set_color", {indices: [2], color: 5})` |
 | `logic_transport` | play, stop, record, set_tempo, goto_position... | `logic_transport("set_tempo", {tempo: 140})` |
-| `logic_tracks` | select, create_audio, mute, solo, arm, rename... | `logic_tracks("mute", {index: 2, enabled: true})` |
 | `logic_mixer` | set_volume, set_pan, insert_plugin, bypass_plugin... | `logic_mixer("set_volume", {track: 0, value: 0.8})` |
 | `logic_midi` | send_note, send_cc, send_chord, mmc_play... | `logic_midi("send_note", {note: 60, velocity: 100, channel: 1, duration_ms: 500})` |
 | `logic_edit` | undo, redo, cut, copy, paste, quantize, split... | `logic_edit("quantize", {value: "1/16"})` |
@@ -47,7 +89,7 @@ Each command routes through the fastest available channel, with automatic fallba
 | URI | Description | Refresh |
 |-----|-------------|---------|
 | `logic://transport/state` | Playing/recording/tempo/position/cycle | 500ms |
-| `logic://tracks` | All tracks with mute/solo/arm states | 2s |
+| `logic://tracks` | All tracks: mute/solo/arm, color, stack membership | 2s |
 | `logic://tracks/{index}` | Single track detail | 2s |
 | `logic://mixer` | All channel strips: volume, pan, plugins | 2s |
 | `logic://project/info` | Project name, sample rate, time sig | 5s |
@@ -120,6 +162,8 @@ LogicProMCP --check-permissions
 
 Once registered, ask your AI assistant naturally:
 
+- *"Clean up this session"* — `logic_organize({})`
+- *"Put the drums in a summing stack"* — `logic_tracks("create_stack", {indices: [...], kind: "summing", name: "Drums"})`
 - *"What tracks do I have?"* — reads `logic://tracks` resource
 - *"Mute track 3"* — `logic_tracks("mute", {index: 3, enabled: true})`
 - *"Set tempo to 128"* — `logic_transport("set_tempo", {tempo: 128})`
@@ -153,7 +197,7 @@ Background Accessibility polling with adaptive intervals:
 | Approach | Tools | Resources | Context Cost |
 |----------|-------|-----------|-------------|
 | Typical MCP server | 100+ tools | 0 | ~40k tokens |
-| **This server** | **8 tools** | **7 resources** | **~3k tokens** |
+| **This server** | **9 tools** | **7 resources** | **~3k tokens** |
 
 Same 100+ operations. 90% less context.
 
@@ -166,8 +210,13 @@ Logic Pro does not expose a programmatic API. This server works within macOS pla
 - AX element labels may be localized on non-English macOS
 - Plugin parameter control is limited to what's visible in the UI
 - OSC channel requires manual Logic Pro Control Surface setup
+- Track color is write-only from Logic's side; see the notes under "What's supported"
 
 This is the ceiling for Logic Pro automation given Apple's constraints.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Development
 
@@ -191,7 +240,7 @@ swift test
 Sources/LogicProMCP/
   main.swift                 # Entry point
   Server/                    # MCP server + config
-  Dispatchers/               # 8 MCP tool dispatchers
+  Dispatchers/               # 9 MCP tool dispatchers
   Resources/                 # 7 MCP resource handlers
   Channels/                  # 5 communication channels
   Accessibility/             # AX API wrappers

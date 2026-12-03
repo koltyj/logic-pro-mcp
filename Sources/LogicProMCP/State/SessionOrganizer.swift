@@ -1,0 +1,279 @@
+import Foundation
+import CoreGraphics
+
+/// Pure planning for `logic_organize`: sort tracks into instrument groups, pick
+/// names and colors, and work out the track indices for each stack step.
+enum SessionOrganizer {
+    enum Category: String, CaseIterable, Sendable {
+        case vocals, drums, bass, guitars, keys, orchestral, synths, fx, other
+
+        var stackName: String {
+            switch self {
+            case .vocals: "Vocals"
+            case .drums: "Drums"
+            case .bass: "Bass"
+            case .guitars: "Guitars"
+            case .keys: "Keys"
+            case .orchestral: "Orchestral"
+            case .synths: "Synths"
+            case .fx: "FX"
+            case .other: "Other"
+            }
+        }
+
+        /// Position in Logic's track color palette (top row, so bright and distinct).
+        var defaultColor: Int {
+            switch self {
+            case .drums: 1
+            case .bass: 3
+            case .guitars: 5
+            case .keys: 9
+            case .orchestral: 12
+            case .synths: 14
+            case .vocals: 19
+            case .fx: 23
+            case .other: 17
+            }
+        }
+
+        /// Checked in `allCases` order, so "Lead Vox" is vocals before "lead" makes it a synth
+        /// and "Bass Synth" is bass. Keywords of 3+ letters match the start of a word
+        /// ("kick2", "vocals"); shorter ones must be the whole word ("oh", "bv").
+        var keywords: [String] {
+            switch self {
+            case .vocals:
+                ["vox", "vocal", "voc", "voice", "bgv", "bv", "adlib", "harmony", "harm", "choir", "singer", "rap"]
+            case .drums:
+                ["kick", "kik", "snare", "snr", "hat", "hihat", "hh", "tom", "cymbal", "crash", "ride", "overhead",
+                 "oh", "drum", "clap", "rim", "perc", "shaker", "tamb", "conga", "bongo", "cowbell", "break", "room"]
+            case .bass:
+                ["bass", "sub", "808", "bs"]
+            case .guitars:
+                ["gtr", "guitar", "acoustic", "strat", "tele", "riff"]
+            case .keys:
+                ["piano", "keys", "key", "rhodes", "wurli", "organ", "epiano", "ep", "clav"]
+            case .orchestral:
+                ["string", "violin", "viola", "cello", "orch", "brass", "horn", "trumpet", "trombone", "sax",
+                 "flute", "woodwind", "harp"]
+            case .synths:
+                ["synth", "pad", "lead", "pluck", "arp", "saw", "juno", "moog", "serum", "chord", "bell"]
+            case .fx:
+                ["fx", "sfx", "riser", "impact", "sweep", "noise", "whoosh", "uplifter", "downlifter", "reverse",
+                 "verb", "reverb", "delay", "atmos", "foley"]
+            case .other:
+                []
+            }
+        }
+    }
+
+    /// Song-section names ("Hook 1", "Verse 2") usually label vocal takes, but
+    /// only count when no instrument word matched, so "Verse Pad" stays a synth.
+    static let sectionWords = ["hook", "verse", "chorus", "bridge", "prechorus", "intro", "outro", "backing", "dbl", "double"]
+
+    static func category(name: String, type: TrackType) -> Category {
+        let words = name.lowercased()
+            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init)
+        func matches(_ keywords: [String]) -> Bool {
+            keywords.contains { keyword in
+                words.contains { keyword.count >= 3 ? $0.hasPrefix(keyword) : $0 == keyword }
+            }
+        }
+        if let category = Category.allCases.first(where: { matches($0.keywords) }) {
+            return category
+        }
+        if matches(sectionWords) { return .vocals }
+        return type == .drummer ? .drums : .other
+    }
+
+    /// The output and master tracks belong to no instrument group.
+    static func isOutput(_ track: TrackState) -> Bool {
+        if track.type == .master { return true }
+        let name = track.name.trimmingCharacters(in: .whitespaces).lowercased()
+        return name == "stereo out" || name == "master" || name.hasPrefix("output ")
+    }
+
+    /// Strip bounce/export clutter from a track name: audio extensions,
+    /// underscores, Logic's " copy" suffix and doubled spaces.
+    static func cleanName(_ name: String) -> String {
+        var result = name
+        for ext in [".wav", ".aif", ".aiff", ".mp3", ".caf", ".flac", ".m4a"]
+        where result.lowercased().hasSuffix(ext) {
+            result = String(result.dropLast(ext.count))
+        }
+        result = result.replacingOccurrences(of: "_", with: " ")
+        while result.lowercased().hasSuffix(" copy") {
+            result = String(result.dropLast(5))
+        }
+        return result.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+    }
+
+    struct Rename: Equatable, Sendable {
+        let index: Int
+        let name: String
+    }
+
+    struct ColorGroup: Equatable, Sendable {
+        let color: Int
+        let indices: [Int]
+    }
+
+    struct StackStep: Equatable, Sendable {
+        let category: Category
+        let name: String
+        let color: Int
+        /// Final names of the tracks to stack. Positions are found again right
+        /// before the step runs, because each new stack moves tracks around.
+        let memberNames: [String]
+    }
+
+    struct Plan: Equatable, Sendable {
+        let categories: [Int: Category]
+        let renames: [Rename]
+        let colors: [ColorGroup]
+        let stacks: [StackStep]
+    }
+
+    static func plan(
+        tracks: [TrackState],
+        nameOverrides: [Int: String] = [:],
+        categoryOverrides: [Int: Category] = [:],
+        colorOverrides: [Category: Int] = [:],
+        rename: Bool = true,
+        color: Bool = true,
+        stack: Bool = true
+    ) -> Plan {
+        var finalNames: [Int: String] = [:]
+        var renames: [Rename] = []
+        var categories: [Int: Category] = [:]
+        for track in tracks where !isOutput(track) {
+            let cleaned = rename ? cleanName(track.name) : track.name
+            let newName = nameOverrides[track.id] ?? (cleaned.isEmpty ? track.name : cleaned)
+            finalNames[track.id] = newName
+            if newName != track.name {
+                renames.append(Rename(index: track.id, name: newName))
+            }
+            categories[track.id] = categoryOverrides[track.id] ?? category(name: newName, type: track.type)
+        }
+
+        func colorFor(_ category: Category) -> Int {
+            colorOverrides[category] ?? category.defaultColor
+        }
+
+        var colors: [ColorGroup] = []
+        if color {
+            for category in Category.allCases {
+                let indices = tracks.filter { !$0.isStack && categories[$0.id] == category }.map(\.id)
+                if !indices.isEmpty {
+                    colors.append(ColorGroup(color: colorFor(category), indices: indices))
+                }
+            }
+        }
+
+        var stacks: [StackStep] = []
+        if stack {
+            let groups = Category.allCases.filter { $0 != .other }.compactMap { category -> (Category, [Int])? in
+                let members = tracks
+                    .filter { !$0.isStack && categories[$0.id] == category }
+                    .map(\.id)
+                return members.count >= 2 ? (category, members) : nil
+            }
+            .sorted { $0.1[0] < $1.1[0] }
+
+            for (category, members) in groups {
+                stacks.append(StackStep(
+                    category: category,
+                    name: category.stackName,
+                    color: colorFor(category),
+                    memberNames: members.map { finalNames[$0] ?? "" }
+                ))
+            }
+        }
+
+        return Plan(
+            categories: categories,
+            renames: renames,
+            colors: colors,
+            stacks: stacks
+        )
+    }
+
+    /// Find the visible tracks (not stacks) carrying exactly
+    /// `names`. Nil when the names do not match one-to-one, so a caller never
+    /// selects a track it cannot account for.
+    static func locate(names: [String], in tracks: [TrackState]) -> [Int]? {
+        let wanted = Set(names)
+        let hits = tracks.filter { !$0.isStack && wanted.contains($0.name) }
+        guard hits.map(\.name).sorted() == names.sorted() else { return nil }
+        return hits.map(\.id)
+    }
+
+    struct StackRow: Equatable, Sendable {
+        let index: Int
+        let name: String
+    }
+
+    /// Row of the one stack header that appeared between two reads of the
+    /// track list. When stacks share a name, more than one row could be the new
+    /// one; Logic puts a new stack where its topmost track was, so `expected`
+    /// breaks the tie. Nil when the answer is still unclear.
+    static func newStackRow(before: [StackRow], after: [StackRow], expected: Int? = nil) -> Int? {
+        guard after.count == before.count + 1 else { return nil }
+        let names = before.map(\.name)
+        let candidates = after.indices.filter { k in
+            var rest = after.map(\.name)
+            rest.remove(at: k)
+            return rest == names
+        }.map { after[$0].index }
+        if candidates.count == 1 { return candidates[0] }
+        if let expected, candidates.contains(expected) { return expected }
+        return nil
+    }
+
+    /// True when the Mixer's first strips are the tracks' strips in track order.
+    /// The Mixer adds output and master strips after them, and in some views
+    /// puts other strips in between, which would make a strip index name a
+    /// different track. A stack's strip keeps its old name after the stack is
+    /// renamed (measured on Logic 13), so stack rows may differ.
+    static func mixerMatchesTracks(stripNames: [String], trackNames: [String], stackRows: Set<Int> = []) -> Bool {
+        guard !trackNames.isEmpty, stripNames.count == trackNames.count else { return false }
+        return trackNames.indices.allSatisfy { stackRows.contains($0) || stripNames[$0] == trackNames[$0] }
+    }
+
+    /// Track numbers inside each closed stack, keyed by the stack's own number:
+    /// the numbers between the stack and the next visible track.
+    static func stackContents(_ tracks: [TrackState]) -> [Int: ClosedRange<Int>] {
+        var contents: [Int: ClosedRange<Int>] = [:]
+        for (row, track) in tracks.enumerated() where track.isStack {
+            guard let number = track.number, row + 1 < tracks.count,
+                  let next = tracks[row + 1].number, next > number + 1 else { continue }
+            contents[number] = (number + 1)...(next - 1)
+        }
+        return contents
+    }
+
+    /// Track numbers to stack again after flattening stack `stack` (which
+    /// deletes its main track, so every later number drops by one).
+    /// Nil when nothing would be left in the stack.
+    static func rebuildNumbers(stack: Int, contents: ClosedRange<Int>, adding: [Int], removing: [Int]) -> [Int]? {
+        let kept = Set(contents).union(adding).subtracting(removing)
+        guard !kept.isEmpty else { return nil }
+        return kept.sorted().map { $0 > stack ? $0 - 1 : $0 }
+    }
+
+    /// Palette swatches in color order (top row left to right, then the next
+    /// row), each with the point to click. Swatch AXPosition is the cell's
+    /// left edge and lower edge (measured on Logic 13), and the size reads 0,
+    /// so the center comes from the grid spacing. Cells off the grid, such as
+    /// the reset button, are dropped.
+    static func paletteSwatches<Cell>(_ cells: [(Cell, CGPoint)]) -> [(Cell, CGPoint)] {
+        let rowCounts = Dictionary(grouping: cells, by: { $0.1.y }).mapValues(\.count)
+        let onGrid = cells.filter { (rowCounts[$0.1.y] ?? 0) > 1 }
+            .sorted { ($0.1.y, $0.1.x) < ($1.1.y, $1.1.x) }
+        let xs = Set(onGrid.map(\.1.x)).sorted()
+        let ys = Set(onGrid.map(\.1.y)).sorted()
+        let dx = zip(xs, xs.dropFirst()).map { $1 - $0 }.min() ?? 28
+        let dy = zip(ys, ys.dropFirst()).map { $1 - $0 }.min() ?? 20
+        return onGrid.map { ($0.0, CGPoint(x: $0.1.x + dx / 2 - 2, y: $0.1.y - dy / 2 + 1.5)) }
+    }
+}

@@ -108,7 +108,8 @@ enum AXValueExtractors {
             isSelected: selected,
             volume: 0.0,
             pan: 0.0,
-            color: extractTrackColor(from: header)
+            isStack: isStackHeader(header),
+            number: trackNumber(fromHeaderDescription: AXHelpers.getDescription(header))
         )
     }
 
@@ -220,6 +221,12 @@ enum AXValueExtractors {
         extractHasFocus(from: header) ?? extractSelectedState(header) ?? false
     }
 
+    /// Whether a row is part of the selection. AXSelected covers multi-track
+    /// selection; headers without it only mark the focused track with "Has Focus".
+    static func isRowSelected(_ header: AXUIElement) -> Bool {
+        extractSelectedState(header) ?? extractHasFocus(from: header) ?? false
+    }
+
     private static func extractTrackName(from header: AXUIElement) -> String {
         if let field = AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 3) {
             if let description = AXHelpers.getDescription(field), !description.isEmpty {
@@ -284,12 +291,19 @@ enum AXValueExtractors {
         return .unknown
     }
 
-    private static func extractTrackColor(from header: AXUIElement) -> String? {
-        // Logic Pro may expose color via a custom attribute or the element's description
-        let desc = AXHelpers.getDescription(header) ?? ""
-        if desc.lowercased().contains("color") {
-            return desc
-        }
-        return nil
+    /// A track stack's main track carries the stack's disclosure arrow.
+    static func isStackHeader(_ header: AXUIElement) -> Bool {
+        stackArrow(header) != nil
+    }
+
+    /// Logic labels each track header "Track 19 “Reverb”".
+    static func trackNumber(fromHeaderDescription description: String?) -> Int? {
+        guard let description, description.hasPrefix("Track ") else { return nil }
+        return Int(description.dropFirst(6).prefix { $0.isNumber })
+    }
+
+    /// Open (1) or closed (0) state of a stack's disclosure arrow; nil for other tracks.
+    static func stackArrow(_ header: AXUIElement) -> AXUIElement? {
+        AXHelpers.findChild(of: header, role: kAXDisclosureTriangleRole)
     }
 }

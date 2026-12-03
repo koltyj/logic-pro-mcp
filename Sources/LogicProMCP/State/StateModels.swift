@@ -37,7 +37,14 @@ struct TrackState: Sendable, Codable, Identifiable {
     var isSelected: Bool = false
     var volume: Double = 0.0   // dB, 0 = unity
     var pan: Double = 0.0      // -1.0 (L) to 1.0 (R)
-    var color: String?
+    /// Palette position (1-96) this server last assigned. Logic does
+    /// not expose track color to Accessibility, so nil means "not set by us".
+    var color: Int?
+    /// True for a track stack's main track (folder or summing).
+    var isStack: Bool = false
+    /// Logic's own track number. A closed stack hides its tracks, which shows
+    /// up as a gap in these numbers right after the stack.
+    var number: Int?
 }
 
 /// Mixer channel strip state (extends track with routing info).

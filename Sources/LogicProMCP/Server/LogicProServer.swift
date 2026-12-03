@@ -2,7 +2,7 @@ import Foundation
 import MCP
 
 /// Main MCP server for Logic Pro integration.
-/// Exposes 8 dispatcher tools + 7 resources, routing through
+/// Exposes 9 dispatcher tools + 7 resources, routing through
 /// the ChannelRouter to the appropriate macOS communication channel.
 actor LogicProServer {
     private let server: Server
@@ -45,11 +45,12 @@ actor LogicProServer {
         self.poller = StatePoller(axChannel: axChannel, cache: cache)
     }
 
-    // MARK: - Tool Registration (8 dispatchers)
+    // MARK: - Tool Registration (9 dispatchers)
 
     private func registerTools() async {
         let allTools: [Tool] = [
             TransportDispatcher.tool,
+            OrganizeDispatcher.tool,
             TrackDispatcher.tool,
             MixerDispatcher.tool,
             MIDIDispatcher.tool,
@@ -66,11 +67,15 @@ actor LogicProServer {
         // Capture for closures
         let router = self.router
         let cache = self.cache
+        let trackGate = SerialGate()
 
         await server.withMethodHandler(CallTool.self) { params in
             let name = params.name
             let command = params.arguments?["command"]?.stringValue ?? ""
-            let cmdParams: [String: Value] = params.arguments?["params"]?.objectValue ?? [:]
+            // logic_organize takes no command, so its options may also come at the top level.
+            let cmdParams: [String: Value] = params.arguments?["params"]?.objectValue
+                ?? (name == "logic_organize" ? params.arguments ?? [:] : [:])
+            let cancelled = CallTool.Result(content: [.text("Cancelled before it started")], isError: true)
 
             await cache.recordToolAccess()
 
@@ -81,9 +86,16 @@ actor LogicProServer {
                 )
 
             case "logic_tracks":
-                return await TrackDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                return await trackGate.run(cancelled: cancelled) {
+                    await TrackDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
+
+            case "logic_organize":
+                return await trackGate.run(cancelled: cancelled) {
+                    await OrganizeDispatcher.handle(params: cmdParams, router: router, cache: cache)
+                }
 
             case "logic_mixer":
                 return await MixerDispatcher.handle(
@@ -106,9 +118,12 @@ actor LogicProServer {
                 )
 
             case "logic_project":
-                return await ProjectDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                // Opening or closing a project mid-organize would point its track numbers at other tracks.
+                return await trackGate.run(cancelled: cancelled) {
+                    await ProjectDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_system":
                 return await SystemDispatcher.handle(
@@ -117,7 +132,7 @@ actor LogicProServer {
 
             default:
                 return CallTool.Result(
-                    content: [.text("Unknown tool: \(name). Available: logic_transport, logic_tracks, logic_mixer, logic_midi, logic_edit, logic_navigate, logic_project, logic_system")],
+                    content: [.text("Unknown tool: \(name). Available: logic_organize, logic_transport, logic_tracks, logic_mixer, logic_midi, logic_edit, logic_navigate, logic_project, logic_system")],
                     isError: true
                 )
             }
@@ -169,7 +184,7 @@ actor LogicProServer {
         await registerResources()
 
         Log.info(
-            "Starting \(ServerConfig.serverName) v\(ServerConfig.serverVersion) — 8 tools, 7 resources",
+            "Starting \(ServerConfig.serverName) v\(ServerConfig.serverVersion) — 9 tools, 7 resources",
             subsystem: "server"
         )
 

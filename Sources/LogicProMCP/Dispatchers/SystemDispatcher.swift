@@ -126,9 +126,31 @@ struct SystemDispatcher {
                   mute              -> { index: Int, enabled: Bool }
                   solo              -> { index: Int, enabled: Bool }
                   arm               -> { index: Int, enabled: Bool }
-                  set_color         -> { index: Int, color: Int } (0-24)
+                  set_color         -> { indices: [Int], color: Int } — 1-96, Logic's palette left to right, top row first
+                  create_stack      -> { indices: [Int], kind: "folder"|"summing", name?: String }
+                  flatten_stack     -> { index: Int } — Ungroup a stack
+                  stack_add         -> { stack: Int, indices: [Int] } — Folder stacks only
+                  stack_remove      -> { stack: Int, indices: [Int] } — Folder stacks only
+                  set_color and create_stack take { use_selection: true } instead of indices.
 
+                Clean up a whole session in one call: logic_organize (see help category "organize").
                 Read state via resources: logic://tracks, logic://tracks/{index}
+                (each track has color, isStack and number; a closed stack's tracks
+                are the numbers it skips)
+                """
+
+        case "organize":
+            return """
+                logic_organize — rename, color and stack a whole session in one call.
+                  Groups: vocals, drums, bass, guitars, keys, orchestral, synths, fx, other
+                  dry_run     -> Bool (default false) — return the plan, change nothing
+                  rename      -> Bool (default true) — tidy names (.wav, underscores, " copy")
+                  color       -> Bool (default true) — one palette color per group
+                  stack       -> Bool (default true) — stack groups of 2+ tracks
+                  stack_kind  -> "folder"|"summing" (default "folder")
+                  names       -> { "<index>": "New Name" }
+                  categories  -> { "<index>": "<group>" }
+                  colors      -> { "<group>": Int } (1-96, palette position)
                 """
 
         case "mixer":
@@ -222,18 +244,19 @@ struct SystemDispatcher {
                   refresh_cache     -> {} — Force AX re-poll
                   help              -> { category: String } — Param docs per category
 
-                Categories: transport, tracks, mixer, midi, edit, navigate, project, system
+                Categories: organize, transport, tracks, mixer, midi, edit, navigate, project, system
 
                 Read health via resource: logic://system/health
                 """
 
         default:
             return """
-                Logic Pro MCP — 8 dispatcher tools + 7 resources
+                Logic Pro MCP — 9 dispatcher tools + 7 resources
 
                 Tools (actions):
+                  logic_organize   — Rename, color and stack a whole session in one call
                   logic_transport  — Transport control (play, stop, record, tempo...)
-                  logic_tracks     — Track management (create, mute, solo, arm...)
+                  logic_tracks     — Tracks (create, rename, color, stacks, mute, solo, arm...)
                   logic_mixer      — Mixer control (volume, pan, plugins...)
                   logic_midi       — MIDI operations (notes, CC, MMC...)
                   logic_edit       — Editing (undo, cut, quantize...)

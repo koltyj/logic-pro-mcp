@@ -14,7 +14,7 @@ struct ResourceProvider {
         Resource(
             name: "Tracks",
             uri: "logic://tracks",
-            description: "All tracks: name, type, index, mute/solo/arm states",
+            description: "All tracks: name, type, index, mute/solo/arm, color, stack membership",
             mimeType: "application/json"
         ),
         Resource(

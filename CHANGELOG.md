@@ -1,0 +1,28 @@
+# Changelog
+
+## 0.2.0 - 2026-12-03
+
+### Added
+
+- `logic_organize`: one call renames, colors and stacks a whole session. It sorts tracks into groups by name (drums, bass, vocals, guitars, keys, orchestral, synths, fx, other), cleans bounce clutter from names, gives each group a palette color, and stacks every group of 2 or more loose tracks (tracks in the "other" group are colored but not stacked). Supports `dry_run`, per-track name and group overrides, per-group colors, and folder or summing stacks.
+- `logic_tracks set_color` is implemented. It colors one or many tracks through Track > Assign Track Color. It used to always return an error.
+- `logic_tracks create_stack`: folder or summing stacks from a list of tracks, with an optional name.
+- `logic_tracks flatten_stack`, `stack_add` and `stack_remove`. Add and remove rebuild folder stacks. All three refuse summing stacks, so their channel strip and plugins are never deleted.
+- `use_selection: true` on `set_color` and `create_stack` to act on the tracks already selected in Logic.
+- `logic://tracks` now reports `color`, `isStack` and Logic's track `number` for each track.
+
+### Changed
+
+- Track and organize calls run one at a time, so overlapping calls can't act on each other's selection.
+- Track selection checks that Logic took the selection before any command acts on it, and selects through Accessibility's selected-children list instead of pressing the header.
+- Every color, stack, rename and organize command was run against a real Logic 13 project, as well as tests against a fake Logic.
+- `rename` now uses Track > Rename Track and checks the new name. Logic 13's name field can't be typed into through Accessibility, so the old rename reported success and changed nothing.
+- Track selection goes through the Mixer, which Logic 13 accepts; the track list ignores it.
+- Colors are numbered 1 to 96 by palette position.
+- Each Logic 13 workaround keeps the older route as a fallback for earlier Logic versions: selecting a track by pressing its header, typing straight into the name field, the "Folder Stack" dialog spelling, View > Show Colors, and Accessibility presses before real clicks. These fallbacks were not tested on a Logic version before 13.
+- Logic is brought to the front through Launch Services (`open -b`) instead of AppleScript, so the server also works under hosts that can't send Apple Events.
+- `color` in track state is now a palette number (or `null`) instead of a description string.
+
+## 0.1.0
+
+First release: 8 dispatcher tools and 7 resources over CoreMIDI, Accessibility, CGEvent, AppleScript and OSC.

@@ -74,6 +74,30 @@ enum InputValidation {
         return .failure("\(label) is required")
     }
 
+    static func intList(
+        _ params: [String: Value],
+        keys: [String],
+        range: ClosedRange<Int>,
+        label: String
+    ) -> Validation<[Int]> {
+        for key in keys {
+            guard let supplied = params[key] else { continue }
+            let values = supplied.arrayValue ?? [supplied]
+            let parsed = values.compactMap { $0.intValue ?? $0.stringValue.flatMap(Int.init) }
+            guard !values.isEmpty, parsed.count == values.count else {
+                return .failure("\(label) must be a list of integers")
+            }
+            guard parsed.allSatisfy(range.contains) else {
+                return .failure("\(label) values must be between \(range.lowerBound) and \(range.upperBound)")
+            }
+            guard Set(parsed).count == parsed.count else {
+                return .failure("\(label) must not repeat a value")
+            }
+            return .success(parsed)
+        }
+        return .failure("\(label) is required")
+    }
+
     static func midiChannel(_ params: [String: Value]) -> Validation<Int> {
         switch int(params, keys: ["channel"], default: 1, range: 1...16, label: "channel") {
         case .success(let channel): return .success(channel - 1)
