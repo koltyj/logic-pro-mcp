@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.2.2 - 2026-12-03
+
+### Added
+
+- `logic-pro-mcp.mcpb`, a one-click bundle for Claude Desktop, attached to each release.
+- A listing in the official MCP Registry as `io.github.koltyj/logic-pro-mcp`. Each release tag publishes the new version there.
+- `glama.json`, so the Glama directory knows who maintains the server.
+
+### Changed
+
+- `manifest.json` now follows the MCP Bundle format.
 
 ### Docs
 
