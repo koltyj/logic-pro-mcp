@@ -505,7 +505,20 @@ actor AccessibilityChannel: Channel {
               AXValueExtractors.isStackHeader(header) else {
             return .error("Track \(index) is not a track stack")
         }
-        for (menuTitle, kind) in [("Folder Stack", "folder"), ("Summing Stack", "summing")] {
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front to read the stack type")
+        }
+        // Logic disables each command when no stack of that kind exists.
+        func enabled(_ title: String) -> Bool {
+            AXLogicProElements.menuItem(path: ["Edit", "Select Tracks", title])
+                .flatMap { AXHelpers.getAttribute($0, kAXEnabledAttribute) } ?? false
+        }
+        let kinds = [("Folder Stack", "folder"), ("Summing Stack", "summing")]
+        let available = kinds.filter { enabled($0.0) }
+        if available.count == 1 {
+            return .success("{\"index\":\(index),\"kind\":\"\(available[0].1)\"}")
+        }
+        for (menuTitle, kind) in available {
             if let failure = await pressMenu(["Edit", "Select Tracks", menuTitle]) {
                 return .error(failure)
             }
