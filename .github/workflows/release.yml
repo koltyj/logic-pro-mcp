@@ -11,6 +11,8 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     container: swift:6.4.3-noble
     defaults:
       run:

@@ -61,7 +61,7 @@ public enum LogicProTools {
             tracks into a named track stack. Groups: vocals, drums, bass, guitars, keys, orchestral, \
             synths, fx, other ("other" is colored but never stacked). Use this for a whole session; \
             use logic_tracks for one track or a hand-picked set. Run with dry_run first on a new \
-            session: it returns the plan and changes nothing. Then call again with the same params. \
+            session: it returns the plan and changes nothing. Then call again with dry_run: false. \
             Returns a text report of every rename, color and stack. Brings Logic to the front and \
             clicks in it while it runs. If a step fails it stops and reports what it already changed.
             """,
@@ -134,9 +134,10 @@ public enum LogicProTools {
         title: "Logic Pro mixer",
         description: """
             Set channel strip levels in the open Logic Pro project: set_volume, set_pan, \
-            set_master_volume. Track indexes are 0-based, as in logic://tracks. Each call sets an \
-            absolute value, so repeating it is safe. To read current levels and plug-ins, read the \
-            logic://mixer resource.
+            set_master_volume. Track indexes are 0-based, as in logic://tracks, and change when \
+            tracks are added, removed or stacked, so re-read them before retrying. Values are \
+            absolute, not relative. To read current levels and plug-ins, read the logic://mixer \
+            resource.
             """,
         inputSchema: schema(
             commands: ["set_volume", "set_pan", "set_master_volume"],
@@ -145,7 +146,7 @@ public enum LogicProTools {
                 set_master_volume: {value: 0.0-1.0}.
                 """
         ),
-        annotations: .init(destructiveHint: false, idempotentHint: true, openWorldHint: false)
+        annotations: .init(destructiveHint: false, openWorldHint: false)
     )
 
     public static let midi = Tool(
@@ -242,7 +243,7 @@ public enum LogicProTools {
         description: """
             Check that the Logic Pro server can reach Logic, and get help: health (which control \
             channels work, cache age, whether Logic is running), permissions (macOS Accessibility \
-            and Automation status), refresh_cache (re-read Logic's state now), help (full param \
+            and Automation status), refresh_cache (re-read Logic's state on the next poll, within a few seconds), help (full param \
             docs for one tool). Call health or permissions first when other tools fail. Changes \
             nothing in Logic.
             """,
