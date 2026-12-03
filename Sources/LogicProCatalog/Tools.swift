@@ -62,8 +62,9 @@ public enum LogicProTools {
             synths, fx, other ("other" is colored but never stacked). Use this for a whole session; \
             use logic_tracks for one track or a hand-picked set. Run with dry_run first on a new \
             session: it returns the plan and changes nothing. Then call again with dry_run: false. \
-            Returns a text report of every rename, color and stack. Brings Logic to the front and \
-            clicks in it while it runs. If a step fails it stops and reports what it already changed.
+            Returns a text report of every rename, color and stack. Closes any open stacks first, \
+            brings Logic to the front and clicks in it while it runs. If a rename, color or stack \
+            step fails, it stops and reports what it already changed.
             """,
         inputSchema: [
             "type": "object",

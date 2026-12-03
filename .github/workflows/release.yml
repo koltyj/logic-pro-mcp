@@ -63,6 +63,15 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           name: linux
+          path: linux-dist
+
+      - name: Take only the two Linux binaries
+        run: |
+          set -euo pipefail
+          for arch in x86_64 aarch64; do
+            cp "linux-dist/logic-pro-mcp-listing-linux-$arch" .
+          done
+          rm -rf linux-dist
 
       - name: Package
         run: |
