@@ -54,11 +54,11 @@ actor AccessibilityChannel: Channel {
         case "track.select":
             return await selectTrack(params: params)
         case "track.set_mute":
-            return setTrackToggle(params: params, button: "Mute", stateKey: "muted")
+            return await setTrackToggle(params: params, button: "Mute", stateKey: "muted")
         case "track.set_solo":
-            return setTrackToggle(params: params, button: "Solo", stateKey: "soloed")
+            return await setTrackToggle(params: params, button: "Solo", stateKey: "soloed")
         case "track.set_arm":
-            return setTrackToggle(params: params, button: "Record", stateKey: "armed")
+            return await setTrackToggle(params: params, button: "Record", stateKey: "armed")
         case "track.rename":
             return await renameTrack(params: params)
         case "track.set_color":
@@ -591,7 +591,7 @@ actor AccessibilityChannel: Channel {
 
     private func setTrackToggle(
         params: [String: String], button buttonName: String, stateKey: String
-    ) -> ChannelResult {
+    ) async -> ChannelResult {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
         }
@@ -605,19 +605,39 @@ actor AccessibilityChannel: Channel {
         default: { _ in nil }
         }
         guard let button = finder(index) else {
-            return .error("Cannot find \(buttonName) button on track \(index)")
+            return .error("Track \(index) has no \(buttonName) button. Logic hides it on some track types, and when the track header is too narrow to show it.")
         }
-        // AXPress toggles, so press only when the current state differs from the request.
-        guard let current = AXValueExtractors.extractCheckboxState(button)
-            ?? AXValueExtractors.extractButtonState(button) else {
+        let state = {
+            AXValueExtractors.extractCheckboxState(button) ?? AXValueExtractors.extractButtonState(button)
+        }
+        // The button flips on each press, so press only when it isn't already in the requested state.
+        guard let current = state() else {
             return .error("Cannot read \(buttonName) state on track \(index); not toggling blind")
         }
-        if current != desired {
-            guard AXHelpers.performAction(button, kAXPressAction) else {
-                return .error("Failed to click \(buttonName) on track \(index)")
-            }
+        let reply = { (changed: Bool) in
+            ChannelResult.success("{\"track\":\(index),\"\(stateKey)\":\(desired),\"changed\":\(changed)}")
         }
-        return .success("{\"track\":\(index),\"\(stateKey)\":\(desired),\"changed\":\(current != desired)}")
+        if current == desired { return reply(false) }
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front to press \(buttonName)")
+        }
+        // Logic 13 accepts AXPress on these buttons and ignores it, so a real click follows.
+        AXHelpers.performAction(button, kAXPressAction)
+        if await Self.waitForToggle(state, toBe: desired) { return reply(true) }
+        guard let frame = AXHelpers.frame(button),
+              Self.click(at: CGPoint(x: frame.midX, y: frame.midY)) else {
+            return .error("Could not click \(buttonName) on track \(index)")
+        }
+        if await Self.waitForToggle(state, toBe: desired) { return reply(true) }
+        return .error("Pressed \(buttonName) on track \(index) but it is still \(desired ? "off" : "on")")
+    }
+
+    private static func waitForToggle(_ state: () -> Bool?, toBe desired: Bool) async -> Bool {
+        for _ in 0..<20 {
+            if state() == desired { return true }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return false
     }
 
     /// Logic 13's track name field is read-only to Accessibility, so this uses
