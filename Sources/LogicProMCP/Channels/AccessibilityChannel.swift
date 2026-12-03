@@ -254,6 +254,11 @@ actor AccessibilityChannel: Channel {
             AXHelpers.setAttribute(header, kAXSelectedAttribute, NSNumber(value: wanted.contains(row)))
         }
         if await selectionSettles(headers, wanted) { return nil }
+        // Server 0.1.0 selected a track by pressing its header, which some older Logic versions accept.
+        if indices.count == 1 {
+            AXHelpers.performAction(headers[indices[0]], kAXPressAction)
+            if await selectionSettles(headers, wanted) { return nil }
+        }
         return "Logic did not accept the track selection \(indices), so nothing was changed. "
             + "Show the Mixer in the main window (press X in Logic) and try again, or select the "
             + "tracks in Logic yourself and repeat the call with use_selection: true."
@@ -379,9 +384,8 @@ actor AccessibilityChannel: Channel {
     }
 
     private func setTrackColor(params: [String: String]) async -> ChannelResult {
-        guard let colorStr = params["color"], let color = Int(colorStr),
-              let point = Self.paletteRelativePoint(color) else {
-            return .error("Missing or invalid 'color' parameter (1-\(Self.paletteColumns * Self.paletteRows))")
+        guard let colorStr = params["color"], let color = Int(colorStr), color >= 1 else {
+            return .error("Missing or invalid 'color' parameter")
         }
         let rows: [Int]
         switch await resolveTargets(params) {
@@ -389,7 +393,8 @@ actor AccessibilityChannel: Channel {
         case .failure(let failure): return .error(failure.message)
         }
         if Self.colorPalette() == nil, let failure = await pressMenu(["Track", "Assign Track Color…"]) {
-            return .error(failure)
+            // Older Logic versions open the same palette from View > Show Colors.
+            guard await pressMenu(["View", "Show Colors"]) == nil else { return .error(failure) }
         }
         var palette: AXUIElement?
         for _ in 0..<20 where palette == nil {
@@ -398,39 +403,48 @@ actor AccessibilityChannel: Channel {
                 do { try await Task.sleep(for: .milliseconds(50)) } catch { return .error("Cancelled") }
             }
         }
-        guard let palette, let frame = AXHelpers.frame(palette) else {
+        guard let palette else {
             return .error("Logic's color palette did not open")
         }
-        guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front to click the color palette")
+        let cells = AXHelpers.findAllDescendants(of: palette, maxDepth: 4)
+            .filter { AXHelpers.getChildCount($0) == 0 && Self.actions($0).contains(kAXPressAction) }
+        let swatches = SessionOrganizer.paletteSwatches(cells.compactMap { cell in
+            AXHelpers.frame(cell).map { (cell, $0.origin) }
+        })
+        guard swatches.indices.contains(color - 1) else {
+            return .error("Logic's palette has \(swatches.count) colors; choose 1-\(swatches.count)")
         }
-        // The swatches are unlabelled and ignore AXPress (measured on Logic 13),
-        // so this clicks the swatch where the palette draws it.
-        let target = CGPoint(x: frame.minX + point.x, y: frame.minY + point.y)
-        guard Self.click(at: target) else {
+        let (swatch, center) = swatches[color - 1]
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front to use the color palette")
+        }
+        // Logic 13's swatches report success to AXPress and do nothing, so a real click follows.
+        AXHelpers.performAction(swatch, kAXPressAction)
+        if await Self.undoBecomes("Undo Change Track Color", tries: 6) {
+            return .unverified("{\"tracks\":\(rows),\"color\":\(color)}")
+        }
+        guard Self.click(at: center) else {
             return .error("Could not post a mouse click")
         }
-        for _ in 0..<10 {
-            if Self.undoTitle() == "Undo Change Track Color" {
-                // Logic does not expose track color to Accessibility; the undo entry is the readback.
-                return .unverified("{\"tracks\":\(rows),\"color\":\(color)}")
-            }
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        if await Self.undoBecomes("Undo Change Track Color", tries: 10) {
+            // Logic does not expose track color to Accessibility; the undo entry is the readback.
+            return .unverified("{\"tracks\":\(rows),\"color\":\(color)}")
         }
         return .error("Clicked Color \(color) but Logic recorded no change. If the tracks already have that color, nothing needed to change.")
     }
 
-    static let paletteColumns = 24
-    static let paletteRows = 4
+    private static func actions(_ element: AXUIElement) -> [String] {
+        var names: CFArray?
+        AXUIElementCopyActionNames(element, &names)
+        return (names as? [String]) ?? []
+    }
 
-    /// Center of swatch `color` (1 = top left, row by row) relative to the
-    /// palette window's top-left corner. Measured on Logic 13: swatches are
-    /// 28 points apart, 20 rows apart, first center at (57.5, 47.5).
-    static func paletteRelativePoint(_ color: Int) -> CGPoint? {
-        guard (1...(paletteColumns * paletteRows)).contains(color) else { return nil }
-        let column = (color - 1) % paletteColumns
-        let row = (color - 1) / paletteColumns
-        return CGPoint(x: 57.5 + 28 * Double(column), y: 47.5 + 20 * Double(row))
+    private static func undoBecomes(_ title: String, tries: Int) async -> Bool {
+        for _ in 0..<tries {
+            if undoTitle() == title { return true }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return false
     }
 
     private static func colorPalette() -> AXUIElement? {
@@ -474,8 +488,12 @@ actor AccessibilityChannel: Channel {
         if let failure = await pressMenu(["Track", "Create Track Stack…"]) {
             return .error(failure)
         }
-        guard let kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel),
-              AXHelpers.performAction(kind, kAXPressAction) else {
+        // Logic 13 labels the choice "Folder stack"; earlier versions use "Folder Stack".
+        var kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel)
+        if kind == nil {
+            kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel.capitalized)
+        }
+        guard let kind, AXHelpers.performAction(kind, kAXPressAction) else {
             await cancelDialog()
             return .error("The Create Track Stack dialog did not offer '\(kindLabel)'")
         }
@@ -530,8 +548,13 @@ actor AccessibilityChannel: Channel {
             guard await ProcessUtils.ensureLogicFrontmost() else {
                 return .error("Could not bring Logic Pro to the front to close a track stack")
             }
-            guard let frame = AXHelpers.frame(arrow), Self.click(at: CGPoint(x: frame.midX, y: frame.midY)) else {
-                return .error("Could not click a track stack's arrow")
+            // Some Logic versions close a stack on AXPress; Logic 13 needs a real click.
+            AXHelpers.performAction(arrow, kAXPressAction)
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return .error("Cancelled") }
+            if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == 1 {
+                guard let frame = AXHelpers.frame(arrow), Self.click(at: CGPoint(x: frame.midX, y: frame.midY)) else {
+                    return .error("Could not click a track stack's arrow")
+                }
             }
             var shut = false
             for _ in 0..<20 where !shut {
@@ -598,10 +621,12 @@ actor AccessibilityChannel: Channel {
         if let failure = await selectTracks([index]) {
             return .error(failure)
         }
-        if let failure = await pressMenu(["Track", "Rename Track"]) {
-            return .error(failure)
-        }
         var field: AXUIElement?
+        if await pressMenu(["Track", "Rename Track"]) != nil {
+            // Older Logic versions without Track > Rename Track let the name field be typed into.
+            field = AXLogicProElements.findTrackNameField(trackIndex: index)
+            field.map { AXHelpers.performAction($0, kAXPressAction) }
+        }
         for _ in 0..<20 where field == nil {
             if let app = AXLogicProElements.appRoot(),
                let focused: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedUIElementAttribute),
@@ -612,7 +637,7 @@ actor AccessibilityChannel: Channel {
             }
         }
         guard let field else {
-            return .error("Track > Rename Track did not open a name field for track \(index)")
+            return .error("Logic did not open a name field for track \(index)")
         }
         guard AXHelpers.setAttribute(field, kAXValueAttribute, name as CFTypeRef) else {
             return .error("Logic did not accept the new name for track \(index)")

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 /// Pure planning for `logic_organize`: sort tracks into instrument groups, pick
 /// names and colors, and work out the track indices for each stack step.
@@ -250,5 +251,21 @@ enum SessionOrganizer {
         let kept = Set(contents).union(adding).subtracting(removing)
         guard !kept.isEmpty else { return nil }
         return kept.sorted().map { $0 > stack ? $0 - 1 : $0 }
+    }
+
+    /// Palette swatches in color order (top row left to right, then the next
+    /// row), each with the point to click. Swatch AXPosition is the cell's
+    /// left edge and lower edge (measured on Logic 13), and the size reads 0,
+    /// so the center comes from the grid spacing. Cells off the grid, such as
+    /// the reset button, are dropped.
+    static func paletteSwatches<Cell>(_ cells: [(Cell, CGPoint)]) -> [(Cell, CGPoint)] {
+        let rowCounts = Dictionary(grouping: cells, by: { $0.1.y }).mapValues(\.count)
+        let onGrid = cells.filter { (rowCounts[$0.1.y] ?? 0) > 1 }
+            .sorted { ($0.1.y, $0.1.x) < ($1.1.y, $1.1.x) }
+        let xs = Set(onGrid.map(\.1.x)).sorted()
+        let ys = Set(onGrid.map(\.1.y)).sorted()
+        let dx = zip(xs, xs.dropFirst()).map { $1 - $0 }.min() ?? 28
+        let dy = zip(ys, ys.dropFirst()).map { $1 - $0 }.min() ?? 20
+        return onGrid.map { ($0.0, CGPoint(x: $0.1.x + dx / 2 - 2, y: $0.1.y - dy / 2 + 1.5)) }
     }
 }

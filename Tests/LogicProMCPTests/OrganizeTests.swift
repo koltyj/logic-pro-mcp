@@ -185,13 +185,20 @@ final class SessionOrganizerTests: XCTestCase {
             "only stack rows may differ")
     }
 
-    func testPaletteNumbersMapToSwatchPositions() {
-        // Logic 13's palette: 24 swatches per row, 28 points apart; rows 20 points apart.
-        XCTAssertEqual(AccessibilityChannel.paletteRelativePoint(1), CGPoint(x: 57.5, y: 47.5))
-        XCTAssertEqual(AccessibilityChannel.paletteRelativePoint(24), CGPoint(x: 57.5 + 28 * 23, y: 47.5))
-        XCTAssertEqual(AccessibilityChannel.paletteRelativePoint(25), CGPoint(x: 57.5, y: 67.5))
-        XCTAssertNil(AccessibilityChannel.paletteRelativePoint(0))
-        XCTAssertNil(AccessibilityChannel.paletteRelativePoint(97))
+    func testPaletteSwatchesFollowTheGridAndSkipTheResetButton() {
+        // AXPositions read from Logic 13's 4 x 24 palette. The window sits at (0, 945);
+        // a real click at (57.5, 992.5) colored the track with the top-left swatch.
+        var cells: [(Int, CGPoint)] = [(0, CGPoint(x: 16, y: 1003))]
+        for (row, y) in [1001.0, 1021, 1041, 1061].enumerated() {
+            for column in 0..<24 {
+                cells.append((1 + row * 24 + column, CGPoint(x: 45 + 28 * Double(column), y: y)))
+            }
+        }
+        let swatches = SessionOrganizer.paletteSwatches(cells.shuffled())
+        XCTAssertEqual(swatches.count, 96, "the reset button is not a color")
+        XCTAssertEqual(swatches.map(\.0), Array(1...96), "top row first, left to right")
+        XCTAssertEqual(swatches[0].1, CGPoint(x: 57, y: 992.5))
+        XCTAssertEqual(swatches[25].1, CGPoint(x: 85, y: 1012.5))
     }
 
     func testCacheKeepsAssignedColorsAcrossPollsAndRenames() async {
