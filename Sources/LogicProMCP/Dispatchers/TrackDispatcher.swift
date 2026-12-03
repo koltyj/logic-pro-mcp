@@ -166,8 +166,8 @@ struct TrackDispatcher {
                 operation: "track.set_color",
                 params: targets.merging(["color": String(color)]) { $1 }
             )
-            if result.isSuccess, let indices = targets["indices"] {
-                await recordColor(color, indices: indices, router: router, cache: cache)
+            if result.isSuccess {
+                await recordColor(color, rows: coloredRows(result.message), router: router, cache: cache)
             }
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
@@ -250,16 +250,18 @@ struct TrackDispatcher {
         return .failure("indices is required (or use_selection: true)")
     }
 
-    static func recordColor(_ color: Int, indices: String, router: ChannelRouter, cache: StateCache) async {
-        let rows = indices.split(separator: ",").compactMap { Int($0) }
-        let known = await cache.getTracks().count
-        if rows.contains(where: { $0 >= known }) {
-            await refreshTracks(router: router, cache: cache)
-        }
-        for index in rows {
-            if let name = await cache.getTrack(at: index)?.name {
-                await cache.recordAssignedColor(color, forTrackNamed: name)
-            }
+    /// Rows the channel reports it colored: `{"tracks":[0,1],...}`.
+    static func coloredRows(_ message: String) -> [Int] {
+        struct Colored: Decodable { let tracks: [Int] }
+        return (try? JSONDecoder().decode(Colored.self, from: Data(message.utf8)))?.tracks ?? []
+    }
+
+    /// Record a color against the tracks now at `rows`. Re-reads Logic first,
+    /// because a stack or rename since the last poll moves rows around.
+    static func recordColor(_ color: Int, rows: [Int], router: ChannelRouter, cache: StateCache) async {
+        guard !rows.isEmpty, case .success(let tracks) = await refreshTracks(router: router, cache: cache) else { return }
+        for index in rows where tracks.indices.contains(index) {
+            await cache.recordAssignedColor(color, forTrackNamed: tracks[index].name)
         }
     }
 

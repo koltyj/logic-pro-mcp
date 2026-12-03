@@ -214,12 +214,20 @@ enum SessionOrganizer {
     }
 
     /// Row of the one stack header that appeared between two reads of the
-    /// track list: the first place the ordered stack names stop matching.
-    static func newStackRow(before: [StackRow], after: [StackRow]) -> Int? {
+    /// track list. When stacks share a name, more than one row could be the new
+    /// one; Logic puts a new stack where its topmost track was, so `expected`
+    /// breaks the tie. Nil when the answer is still unclear.
+    static func newStackRow(before: [StackRow], after: [StackRow], expected: Int? = nil) -> Int? {
         guard after.count == before.count + 1 else { return nil }
-        let split = before.indices.first { before[$0].name != after[$0].name } ?? before.count
-        guard after[(split + 1)...].map(\.name) == before[split...].map(\.name) else { return nil }
-        return after[split].index
+        let names = before.map(\.name)
+        let candidates = after.indices.filter { k in
+            var rest = after.map(\.name)
+            rest.remove(at: k)
+            return rest == names
+        }.map { after[$0].index }
+        if candidates.count == 1 { return candidates[0] }
+        if let expected, candidates.contains(expected) { return expected }
+        return nil
     }
 
     /// True when the Mixer's first strips are the tracks' strips in track order.

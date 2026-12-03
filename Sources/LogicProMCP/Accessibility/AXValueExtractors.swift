@@ -221,6 +221,12 @@ enum AXValueExtractors {
         extractHasFocus(from: header) ?? extractSelectedState(header) ?? false
     }
 
+    /// Whether a row is part of the selection. AXSelected covers multi-track
+    /// selection; headers without it only mark the focused track with "Has Focus".
+    static func isRowSelected(_ header: AXUIElement) -> Bool {
+        extractSelectedState(header) ?? extractHasFocus(from: header) ?? false
+    }
+
     private static func extractTrackName(from header: AXUIElement) -> String {
         if let field = AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 3) {
             if let description = AXHelpers.getDescription(field), !description.isEmpty {

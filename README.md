@@ -12,8 +12,8 @@ Organize and control Logic Pro from AI assistants. One call renames, colors and 
 ## Organize a session in one call
 
 ```
-logic_organize({})                    # rename + color + stack everything
-logic_organize({dry_run: true})       # show the plan, change nothing
+logic_organize({})                            # rename + color + stack everything
+logic_organize({params: {dry_run: true}})     # show the plan, change nothing
 ```
 
 `logic_organize` reads the track list and sorts each track into a group by its name: **drums, bass, vocals, guitars, keys, orchestral, synths, fx**, or other. Then it:
@@ -22,7 +22,7 @@ logic_organize({dry_run: true})       # show the plan, change nothing
 2. **Colors.** Gives each group its own Logic palette color.
 3. **Stacks.** Puts every group (except other) with 2 or more loose tracks into a named track stack ("Drums", "Vocals"...). Folder stacks by default, summing stacks with `stack_kind: "summing"`.
 
-You can fix anything it gets wrong in the same call: `names: {"3": "Kick In"}`, `categories: {"7": "fx"}`, `colors: {"drums": 2}`, or switch a step off with `rename: false`, `color: false` or `stack: false`. If a step fails, it stops and reports what it already did.
+You can fix anything it gets wrong in the same call, inside `params`: `names: {"3": "Kick In"}`, `categories: {"7": "fx"}`, `colors: {"drums": 2}`, or switch a step off with `rename: false`, `color: false` or `stack: false`. If a step fails, it stops and reports what it already did.
 
 ### What's supported
 
@@ -74,7 +74,7 @@ Each command routes through the fastest available channel, with automatic fallba
 
 | Tool | Commands | Examples |
 |------|----------|----------|
-| `logic_organize` | Rename, color and stack the whole session | `logic_organize({dry_run: true})` |
+| `logic_organize` | Rename, color and stack the whole session | `logic_organize({params: {dry_run: true}})` |
 | `logic_tracks` | select, create_audio, rename, **set_color**, **create_stack**, **flatten_stack**, **stack_add**, **stack_remove**, mute, solo, arm... | `logic_tracks("set_color", {indices: [2], color: 5})` |
 | `logic_transport` | play, stop, record, set_tempo, goto_position... | `logic_transport("set_tempo", {tempo: 140})` |
 | `logic_mixer` | set_volume, set_pan, insert_plugin, bypass_plugin... | `logic_mixer("set_volume", {track: 0, value: 0.8})` |

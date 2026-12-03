@@ -72,7 +72,10 @@ actor LogicProServer {
         await server.withMethodHandler(CallTool.self) { params in
             let name = params.name
             let command = params.arguments?["command"]?.stringValue ?? ""
-            let cmdParams: [String: Value] = params.arguments?["params"]?.objectValue ?? [:]
+            // logic_organize takes no command, so its options may also come at the top level.
+            let cmdParams: [String: Value] = params.arguments?["params"]?.objectValue
+                ?? (name == "logic_organize" ? params.arguments ?? [:] : [:])
+            let cancelled = CallTool.Result(content: [.text("Cancelled before it started")], isError: true)
 
             await cache.recordToolAccess()
 
@@ -83,14 +86,14 @@ actor LogicProServer {
                 )
 
             case "logic_tracks":
-                return await trackGate.run {
+                return await trackGate.run(cancelled: cancelled) {
                     await TrackDispatcher.handle(
                         command: command, params: cmdParams, router: router, cache: cache
                     )
                 }
 
             case "logic_organize":
-                return await trackGate.run {
+                return await trackGate.run(cancelled: cancelled) {
                     await OrganizeDispatcher.handle(params: cmdParams, router: router, cache: cache)
                 }
 
@@ -115,9 +118,12 @@ actor LogicProServer {
                 )
 
             case "logic_project":
-                return await ProjectDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                // Opening or closing a project mid-organize would point its track numbers at other tracks.
+                return await trackGate.run(cancelled: cancelled) {
+                    await ProjectDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_system":
                 return await SystemDispatcher.handle(

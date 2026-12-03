@@ -286,7 +286,7 @@ actor AccessibilityChannel: Channel {
     private func selectionSettles(_ headers: [AXUIElement], _ wanted: Set<Int>) async -> Bool {
         for _ in 0..<8 {
             let matches = headers.indices.allSatisfy {
-                (AXValueExtractors.extractSelectedState(headers[$0]) ?? false) == wanted.contains($0)
+                AXValueExtractors.isRowSelected(headers[$0]) == wanted.contains($0)
             }
             if matches { return true }
             do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
@@ -296,7 +296,7 @@ actor AccessibilityChannel: Channel {
 
     private static func selectedRows() -> [Int] {
         let headers = AXLogicProElements.allTrackHeaders()
-        return headers.indices.filter { AXValueExtractors.extractSelectedState(headers[$0]) ?? false }
+        return headers.indices.filter { AXValueExtractors.isRowSelected(headers[$0]) }
     }
 
     private static func indexList(_ raw: String?) -> [Int]? {
@@ -512,7 +512,7 @@ actor AccessibilityChannel: Channel {
         guard await waitForStackCount({ $0 > stacksBefore.count }) else {
             return .error("Logic did not create the track stack")
         }
-        guard let stackIndex = SessionOrganizer.newStackRow(before: stacksBefore, after: Self.stackRows()) else {
+        guard let stackIndex = SessionOrganizer.newStackRow(before: stacksBefore, after: Self.stackRows(), expected: rows.min()) else {
             return .error("Logic created a track stack but its row could not be found, so it was not named")
         }
         if let name = params["name"], !name.isEmpty {

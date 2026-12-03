@@ -146,6 +146,31 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertNil(SessionOrganizer.newStackRow(
             before: before, after: [.init(index: 0, name: "Bass"), .init(index: 2, name: "Keys"), .init(index: 5, name: "FX")]
         ), "stacks changed in ways one new stack cannot explain")
+        // An existing stack shares the new stack's default name: either row could be new.
+        let sameName: [SessionOrganizer.StackRow] = [.init(index: 0, name: "N"), .init(index: 7, name: "N")]
+        XCTAssertNil(SessionOrganizer.newStackRow(before: [.init(index: 4, name: "N")], after: sameName),
+                     "ambiguous without knowing where Logic put it")
+        XCTAssertEqual(SessionOrganizer.newStackRow(before: [.init(index: 4, name: "N")], after: sameName, expected: 0), 0)
+    }
+
+    func testSerialGateSkipsWorkCancelledWhileWaiting() async {
+        let gate = SerialGate()
+        let log = EventLog()
+        let first = Task { await gate.run(cancelled: "cancelled") { try? await Task.sleep(for: .milliseconds(100)); return "first" } }
+        try? await Task.sleep(for: .milliseconds(20))
+        let second = Task {
+            await gate.run(cancelled: "cancelled") { await log.add("second ran"); return "second" }
+        }
+        try? await Task.sleep(for: .milliseconds(20))
+        second.cancel()
+        let firstResult = await first.value
+        let secondResult = await second.value
+        XCTAssertEqual(firstResult, "first")
+        XCTAssertEqual(secondResult, "cancelled")
+        let events = await log.events
+        XCTAssertTrue(events.isEmpty, "a cancelled request must not touch Logic")
+        let third = await gate.run(cancelled: "cancelled") { "third" }
+        XCTAssertEqual(third, "third", "the gate is released for later requests")
     }
 
     func testSerialGateNeverOverlapsWork() async {
@@ -154,7 +179,7 @@ final class SessionOrganizerTests: XCTestCase {
         await withTaskGroup(of: Void.self) { group in
             for id in 0..<5 {
                 group.addTask {
-                    await gate.run {
+                    await gate.run(cancelled: ()) {
                         await log.add("start \(id)")
                         try? await Task.sleep(for: .milliseconds(5))
                         await log.add("end \(id)")
@@ -201,6 +226,15 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertEqual(swatches[25].1, CGPoint(x: 85, y: 1012.5))
     }
 
+    func testCacheNeverColorsTracksThatShareAName() async {
+        let cache = StateCache()
+        await cache.updateTracks([track(0, "Audio 1"), track(1, "Audio 1"), track(2, "Kick")])
+        await cache.recordAssignedColor(4, forTrackNamed: "Audio 1")
+        await cache.updateTracks([track(0, "Audio 1"), track(1, "Audio 1"), track(2, "Kick")])
+        let colors = await cache.getTracks().map(\.color)
+        XCTAssertEqual(colors, [nil, nil, nil], "Logic colored one of them, and the name can't say which")
+    }
+
     func testCacheKeepsAssignedColorsAcrossPollsAndRenames() async {
         let cache = StateCache()
         await cache.updateTracks([track(0, "Kick")])
@@ -232,6 +266,35 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertEqual(colorCall?.params, ["indices": "0,1", "color": "3"])
         let kick = await cache.getTrack(at: 0)
         XCTAssertEqual(kick?.color, 3)
+    }
+
+    func testSetColorRecordsAgainstTheTracksLogicHasNow() async {
+        // The cache still holds the list from before a stack was made.
+        var stack = track(0, "Drums")
+        stack.isStack = true
+        let channel = FakeLogicChannel(tracks: [stack, track(1, "Kick"), track(2, "Snare"), track(3, "Bass")])
+        let (router, cache) = await setUp(channel)
+        await cache.updateTracks([track(0, "Kick"), track(1, "Snare"), track(2, "Bass")])
+
+        _ = await TrackDispatcher.handle(
+            command: "set_color", params: ["indices": .array([.int(1)]), "color": .int(3)], router: router, cache: cache
+        )
+
+        let colors = await cache.getTracks().map(\.color)
+        XCTAssertEqual(colors, [nil, 3, nil, nil], "row 1 is Kick in Logic now, not Snare")
+    }
+
+    func testSetColorOnTheUsersSelectionRecordsTheColoredRows() async {
+        let channel = FakeLogicChannel(tracks: [track(0, "Kick"), track(1, "Snare")], selected: [1])
+        let (router, cache) = await setUp(channel)
+
+        let result = await TrackDispatcher.handle(
+            command: "set_color", params: ["use_selection": .bool(true), "color": .int(7)], router: router, cache: cache
+        )
+
+        XCTAssertFalse(result.isError == true)
+        let colors = await cache.getTracks().map(\.color)
+        XCTAssertEqual(colors, [nil, 7])
     }
 
     func testMalformedColorAndStackRequestsNeverReachLogic() async {
@@ -439,11 +502,15 @@ private actor FakeLogicChannel: Channel {
     /// effect the fake does not model. Empty means serve `tracks`.
     private var script: [[TrackState]]
 
-    init(tracks: [TrackState], stackKind: String = "folder", failing: String? = nil, script: [[TrackState]] = []) {
+    private let selected: [Int]
+
+    init(tracks: [TrackState], stackKind: String = "folder", failing: String? = nil,
+         script: [[TrackState]] = [], selected: [Int] = []) {
         self.tracks = tracks
         self.stackKind = stackKind
         self.failing = failing
         self.script = script
+        self.selected = selected
     }
 
     func start() async throws {}
@@ -462,6 +529,9 @@ private actor FakeLogicChannel: Channel {
                 tracks[index].name = name
             }
             return .success("ok")
+        case "track.set_color":
+            let rows = params["indices"].map { $0.split(separator: ",").compactMap { Int($0) } } ?? selected
+            return .unverified("{\"tracks\":\(rows),\"color\":\(params["color"] ?? "0")}")
         case "track.get_stack_kind":
             return .success("{\"kind\":\"\(stackKind)\"}")
         case "track.create_stack":
