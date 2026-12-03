@@ -1,4 +1,5 @@
 import ApplicationServices
+import CoreGraphics
 import Foundation
 
 /// Channel that reads and mutates Logic Pro state via the macOS Accessibility API.
@@ -247,7 +248,12 @@ actor AccessibilityChannel: Channel {
         if let mixer = AXLogicProElements.getMixerArea() {
             let strips = AXHelpers.getChildren(mixer)
             let headerNames = headers.map { AXValueExtractors.extractTrackState(from: $0, index: 0).name }
-            let stripNames = strips.prefix(headers.count).map { AXHelpers.getDescription($0) ?? "" }
+            // A strip's AXDescription sometimes shows other text (measured: "140 1 4"),
+            // but its name field's value is always the track name.
+            let stripNames = strips.prefix(headers.count).map { strip in
+                AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
+                    .flatMap { AXHelpers.getValue($0) as? String } ?? ""
+            }
             if SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: headerNames) {
                 AXHelpers.setAttribute(mixer, kAXSelectedChildrenAttribute, indices.map { strips[$0] } as CFArray)
                 if await selectionSettles(headers, wanted) { return nil }
@@ -365,30 +371,92 @@ actor AccessibilityChannel: Channel {
     }
 
     private func setTrackColor(params: [String: String]) async -> ChannelResult {
-        guard let colorStr = params["color"], let color = Int(colorStr) else {
-            return .error("Missing or invalid 'color' parameter")
+        guard let colorStr = params["color"], let color = Int(colorStr),
+              let point = Self.paletteRelativePoint(color) else {
+            return .error("Missing or invalid 'color' parameter (1-\(Self.paletteColumns * Self.paletteRows))")
         }
         let rows: [Int]
         switch await resolveTargets(params) {
         case .success(let resolved): rows = resolved
         case .failure(let failure): return .error(failure.message)
         }
-        if let failure = await pressMenu(["Track", "Assign Track Color…"]) {
+        if Self.colorPalette() == nil, let failure = await pressMenu(["Track", "Assign Track Color…"]) {
             return .error(failure)
         }
-        let swatchLabel = "Color \(color)"
-        guard let swatch = await waitForDialogControl(role: nil, label: swatchLabel) else {
-            return .error("Logic's color palette has no swatch labelled '\(swatchLabel)'")
+        var palette: AXUIElement?
+        for _ in 0..<20 where palette == nil {
+            palette = Self.colorPalette()
+            if palette == nil {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return .error("Cancelled") }
+            }
         }
-        guard AXHelpers.performAction(swatch, kAXPressAction) else {
-            return .error("Failed to press the '\(swatchLabel)' swatch")
+        guard let palette, let frame = AXHelpers.frame(palette) else {
+            return .error("Logic's color palette did not open")
         }
-        // Logic does not expose track color to Accessibility, so the result cannot be read back.
-        return .unverified("{\"tracks\":\(rows),\"color\":\(color),\"verified\":false}")
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front to click the color palette")
+        }
+        // The swatches are unlabelled and ignore AXPress (measured on Logic 13),
+        // so this clicks the swatch where the palette draws it.
+        let target = CGPoint(x: frame.minX + point.x, y: frame.minY + point.y)
+        guard Self.click(at: target) else {
+            return .error("Could not post a mouse click")
+        }
+        for _ in 0..<10 {
+            if Self.undoTitle() == "Undo Change Track Color" {
+                // Logic does not expose track color to Accessibility; the undo entry is the readback.
+                return .unverified("{\"tracks\":\(rows),\"color\":\(color)}")
+            }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        }
+        return .error("Clicked Color \(color) but Logic recorded no track color change")
+    }
+
+    static let paletteColumns = 24
+    static let paletteRows = 4
+
+    /// Center of swatch `color` (1 = top left, row by row) relative to the
+    /// palette window's top-left corner. Measured on Logic 13: swatches are
+    /// 28 points apart, 20 rows apart, first center at (57.5, 47.5).
+    static func paletteRelativePoint(_ color: Int) -> CGPoint? {
+        guard (1...(paletteColumns * paletteRows)).contains(color) else { return nil }
+        let column = (color - 1) % paletteColumns
+        let row = (color - 1) / paletteColumns
+        return CGPoint(x: 57.5 + 28 * Double(column), y: 47.5 + 20 * Double(row))
+    }
+
+    private static func colorPalette() -> AXUIElement? {
+        guard let app = AXLogicProElements.appRoot() else { return nil }
+        let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
+        return windows.first {
+            AXHelpers.getTitle($0) == "Color" && AXHelpers.getAttribute($0, kAXSubroleAttribute) == kAXFloatingWindowSubrole
+        }
+    }
+
+    private static func undoTitle() -> String? {
+        guard let bar = AXLogicProElements.getMenuBar(),
+              let edit = AXHelpers.getChildren(bar).first(where: { AXHelpers.getTitle($0) == "Edit" }),
+              let menu = AXHelpers.getChildren(edit).first,
+              let first = AXHelpers.getChildren(menu).first else { return nil }
+        return AXHelpers.getTitle(first)
+    }
+
+    /// A real left click, then the pointer goes back where it was.
+    private static func click(at point: CGPoint) -> Bool {
+        let source = CGEventSource(stateID: .hidSystemState)
+        let saved = CGEvent(source: nil)?.location
+        for type in [CGEventType.leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: source, mouseType: type,
+                                      mouseCursorPosition: point, mouseButton: .left) else { return false }
+            event.post(tap: .cghidEventTap)
+            usleep(40_000)
+        }
+        if let saved { CGWarpMouseCursorPosition(saved) }
+        return true
     }
 
     private func createTrackStack(params: [String: String]) async -> ChannelResult {
-        let kindLabel = params["kind"] == "summing" ? "Summing Stack" : "Folder Stack"
+        let kindLabel = params["kind"] == "summing" ? "Summing stack" : "Folder stack"
         let rows: [Int]
         switch await resolveTargets(params) {
         case .success(let resolved): rows = resolved
@@ -435,6 +503,10 @@ actor AccessibilityChannel: Channel {
         }
         if let failure = await selectTracks([index]) {
             return .error(failure)
+        }
+        // Logic greys out stack commands in the background, which would read as "summing".
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front to read the stack type")
         }
         // AppKit refreshes a menu item's enabled state only when its menu opens,
         // so open the Track menu before reading and close it after.

@@ -158,6 +158,15 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: [], trackNames: []))
     }
 
+    func testPaletteNumbersMapToSwatchPositions() {
+        // Logic 13's palette: 24 swatches per row, 28 points apart; rows 20 points apart.
+        XCTAssertEqual(AccessibilityChannel.paletteRelativePoint(1), CGPoint(x: 57.5, y: 47.5))
+        XCTAssertEqual(AccessibilityChannel.paletteRelativePoint(24), CGPoint(x: 57.5 + 28 * 23, y: 47.5))
+        XCTAssertEqual(AccessibilityChannel.paletteRelativePoint(25), CGPoint(x: 57.5, y: 67.5))
+        XCTAssertNil(AccessibilityChannel.paletteRelativePoint(0))
+        XCTAssertNil(AccessibilityChannel.paletteRelativePoint(97))
+    }
+
     func testStackMembershipFromIndent() {
         let membership = SessionOrganizer.stackMembership(
             indents: [100, 100, 118, 118, 100, 100, 118],
@@ -297,7 +306,9 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertFalse(result.isError == true, text(result))
         let tracks = await cache.getTracks()
         XCTAssertEqual(tracks.map(\.name), ["Pad", "Drums", "Kick", "Snare"])
-        XCTAssertEqual(tracks.map(\.color), [7, 1, 1, 1], "Kick was renamed from Kick.wav before it was colored")
+        let synths = SessionOrganizer.Category.synths.defaultColor
+        let drums = SessionOrganizer.Category.drums.defaultColor
+        XCTAssertEqual(tracks.map(\.color), [synths, drums, drums, drums], "Kick was renamed from Kick.wav before it was colored")
         let lastColor = await channel.calls.last { $0.operation == "track.set_color" }
         XCTAssertEqual(lastColor?.params["indices"], "1", "the stack row Logic reported, not a guess")
     }

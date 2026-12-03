@@ -48,8 +48,24 @@ enum ProcessUtils {
 
     /// Bring Logic Pro to front. Required before posting CGEvents: Logic Pro
     /// silently discards synthetic key events unless it is the active app.
+    /// NSRunningApplication.activate() returns true without bringing Logic
+    /// forward from a background process, and in-process NSAppleScript hangs
+    /// here (both measured on macOS 27), so this runs osascript with a deadline.
     static func activateLogicPro() -> Bool {
-        logicProApp()?.activate() ?? false
+        guard let bundleID = logicProApp()?.bundleIdentifier else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.arguments = ["-e", "tell application id \"\(bundleID)\" to activate"]
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = FileHandle.nullDevice
+        do { try process.run() } catch { return false }
+        let deadline = Date().addingTimeInterval(3)
+        while process.isRunning && Date() < deadline { usleep(20_000) }
+        if process.isRunning {
+            process.terminate()
+            return false
+        }
+        return process.terminationStatus == 0
     }
 
     /// Bring Logic Pro to the front and wait for it to get there. Logic discards

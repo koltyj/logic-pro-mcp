@@ -126,7 +126,7 @@ struct SystemDispatcher {
                   mute              -> { index: Int, enabled: Bool }
                   solo              -> { index: Int, enabled: Bool }
                   arm               -> { index: Int, enabled: Bool }
-                  set_color         -> { indices: [Int], color: Int } — Palette swatch "Color N"
+                  set_color         -> { indices: [Int], color: Int } — 1-96, Logic's palette left to right, top row first
                   create_stack      -> { indices: [Int], kind: "folder"|"summing", name?: String }
                   flatten_stack     -> { index: Int } — Ungroup a stack
                   stack_add         -> { stack: Int, indices: [Int] } — Folder stacks only
@@ -149,7 +149,7 @@ struct SystemDispatcher {
                   stack_kind  -> "folder"|"summing" (default "folder")
                   names       -> { "<index>": "New Name" }
                   categories  -> { "<index>": "<group>" }
-                  colors      -> { "<group>": Int }
+                  colors      -> { "<group>": Int } (1-96, palette position)
                 """
 
         case "mixer":

@@ -20,18 +20,18 @@ enum SessionOrganizer {
             }
         }
 
-        /// Logic color palette slot ("Color N"). One distinct slot per group.
+        /// Position in Logic's track color palette (top row, so bright and distinct).
         var defaultColor: Int {
             switch self {
             case .drums: 1
             case .bass: 3
-            case .guitars: 4
-            case .keys: 5
-            case .synths: 7
-            case .vocals: 9
-            case .orchestral: 10
-            case .fx: 11
-            case .other: 12
+            case .guitars: 5
+            case .keys: 9
+            case .orchestral: 12
+            case .synths: 14
+            case .vocals: 19
+            case .fx: 23
+            case .other: 17
             }
         }
 

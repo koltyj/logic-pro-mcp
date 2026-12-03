@@ -13,7 +13,7 @@ struct TrackDispatcher {
             select -> { index: Int } or { name: String }; \
             rename -> { index: Int, name: String }; \
             mute/solo/arm -> { index: Int, enabled: Bool }; \
-            set_color -> { indices: [Int], color: Int } (Logic palette swatch "Color N"); \
+            set_color -> { indices: [Int], color: Int } (1-96: Logic's palette, 4 rows of 24, top-left is 1); \
             create_stack -> { indices: [Int], kind: "folder"|"summing", name?: String }; \
             flatten_stack -> { index: Int } (the stack's main track); \
             stack_add / stack_remove -> { stack: Int, indices: [Int] } (folder stacks); \
@@ -232,9 +232,9 @@ struct TrackDispatcher {
         }
     }
 
-    /// Logic's palette swatches are labelled "Color N". The palette, not this
-    /// range, decides which N exist; an unknown N fails with the swatch named.
-    static let colorRange = 0...99
+    /// Logic's track color palette: 4 rows of 24, numbered 1-96 left to right,
+    /// top row first. The top row is the brightest.
+    static let colorRange = 1...96
 
     /// Validate { indices } / { index } / { use_selection: true } into channel params.
     static func targetParams(_ params: [String: Value]) -> Validation<[String: String]> {
