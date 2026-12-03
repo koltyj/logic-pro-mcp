@@ -167,10 +167,11 @@ struct OrganizeDispatcher {
             )
             guard created.isError != true else { return report.stopped(at: "stack \(step.name)", created) }
             report.done.append("stacked \(step.memberNames) as \(step.name)")
-            if options.color {
+            if options.color, let stackIndex = createdStackIndex(created) {
+                await TrackDispatcher.refreshTracks(router: router, cache: cache)
                 let colored = await TrackDispatcher.handle(
                     command: "set_color",
-                    params: ["indices": .array([.int(indices.min() ?? 0)]), "color": .int(step.color)],
+                    params: ["indices": .array([.int(stackIndex)]), "color": .int(step.color)],
                     router: router, cache: cache
                 )
                 guard colored.isError != true else { return report.stopped(at: "color stack \(step.name)", colored) }
@@ -178,6 +179,17 @@ struct OrganizeDispatcher {
         }
         await TrackDispatcher.refreshTracks(router: router, cache: cache)
         return report.result()
+    }
+
+    /// The row Logic put the new stack's main track on, from create_stack's result.
+    static func createdStackIndex(_ result: CallTool.Result) -> Int? {
+        for case .text(let text, _, _) in result.content {
+            struct Created: Decodable { let stackIndex: Int }
+            if let created = try? JSONDecoder().decode(Created.self, from: Data(text.utf8)) {
+                return created.stackIndex
+            }
+        }
+        return nil
     }
 
     struct Report {

@@ -97,6 +97,40 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertNil(SessionOrganizer.rebuildIndices(stackIndex: 2, members: [3], adding: [], removing: [3]))
     }
 
+    func testNewStackRowIsTheStackThatAppeared() {
+        let before: [SessionOrganizer.StackRow] = [.init(index: 0, name: "Drums"), .init(index: 6, name: "Vocals")]
+        let after: [SessionOrganizer.StackRow] = [
+            .init(index: 0, name: "Drums"), .init(index: 4, name: "Track Stack"), .init(index: 9, name: "Vocals"),
+        ]
+        XCTAssertEqual(SessionOrganizer.newStackRow(before: before, after: after), 4)
+        XCTAssertEqual(SessionOrganizer.newStackRow(before: [], after: [.init(index: 3, name: "Stack")]), 3)
+        XCTAssertNil(SessionOrganizer.newStackRow(before: before, after: before), "no new stack")
+        XCTAssertNil(SessionOrganizer.newStackRow(
+            before: before, after: [.init(index: 0, name: "Bass"), .init(index: 2, name: "Keys"), .init(index: 5, name: "FX")]
+        ), "stacks changed in ways one new stack cannot explain")
+    }
+
+    func testSerialGateNeverOverlapsWork() async {
+        let gate = SerialGate()
+        let log = EventLog()
+        await withTaskGroup(of: Void.self) { group in
+            for id in 0..<5 {
+                group.addTask {
+                    await gate.run {
+                        await log.add("start \(id)")
+                        try? await Task.sleep(for: .milliseconds(5))
+                        await log.add("end \(id)")
+                    }
+                }
+            }
+        }
+        let events = await log.events
+        XCTAssertEqual(events.count, 10)
+        for pair in stride(from: 0, to: events.count, by: 2) {
+            XCTAssertEqual(events[pair].dropFirst(6), events[pair + 1].dropFirst(4), "work overlapped: \(events)")
+        }
+    }
+
     func testStackMembershipFromIndent() {
         let membership = SessionOrganizer.stackMembership(
             indents: [100, 100, 118, 118, 100, 100, 118],
@@ -214,6 +248,33 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertFalse(operations.contains("track.flatten_stack"), "a summing stack's strip and plugins must survive")
     }
 
+    func testFlattenRefusesSummingStacks() async {
+        var stack = track(0, "Drums")
+        stack.isStack = true
+        let channel = FakeLogicChannel(tracks: [stack], stackKind: "summing")
+        let (router, cache) = await setUp(channel)
+
+        let result = await TrackDispatcher.handle(command: "flatten_stack", params: ["index": .int(0)], router: router, cache: cache)
+
+        XCTAssertTrue(result.isError == true)
+        let operations = await channel.calls.map(\.operation)
+        XCTAssertFalse(operations.contains("track.flatten_stack"))
+    }
+
+    func testOrganizeRecordsColorsUnderTheNewNamesAndColorsTheRealStackRow() async {
+        let channel = FakeLogicChannel(tracks: [track(0, "Pad"), track(1, "Kick.wav"), track(2, "Snare")])
+        let (router, cache) = await setUp(channel)
+
+        let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
+
+        XCTAssertFalse(result.isError == true, text(result))
+        let tracks = await cache.getTracks()
+        XCTAssertEqual(tracks.map(\.name), ["Pad", "Drums", "Kick", "Snare"])
+        XCTAssertEqual(tracks.map(\.color), [7, 1, 1, 1], "Kick was renamed from Kick.wav before it was colored")
+        let lastColor = await channel.calls.last { $0.operation == "track.set_color" }
+        XCTAssertEqual(lastColor?.params["indices"], "1", "the stack row Logic reported, not a guess")
+    }
+
     func testOrganizeDryRunChangesNothing() async {
         let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Snare"), track(2, "Vox")])
         let (router, cache) = await setUp(channel)
@@ -284,6 +345,11 @@ final class TrackOrganizeDispatchTests: XCTestCase {
     }
 }
 
+private actor EventLog {
+    private(set) var events: [String] = []
+    func add(_ event: String) { events.append(event) }
+}
+
 private func track(_ id: Int, _ name: String) -> TrackState {
     TrackState(id: id, name: name, type: .audio)
 }
@@ -335,7 +401,7 @@ private actor FakeLogicChannel: Channel {
                 copy.stackIndex = members.contains { $0.name == track.name } ? top : track.stackIndex
                 return copy
             }
-            return .success("ok")
+            return .success("{\"stackIndex\":\(top)}")
         default:
             return .success("ok")
         }

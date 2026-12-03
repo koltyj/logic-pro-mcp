@@ -118,8 +118,9 @@ struct TrackDispatcher {
                 operation: "track.rename",
                 params: ["index": String(index), "name": name]
             )
-            if result.isSuccess, let oldName {
-                await cache.renameAssignedColor(from: oldName, to: name)
+            if result.isSuccess {
+                if let oldName { await cache.renameAssignedColor(from: oldName, to: name) }
+                await cache.updateTrack(at: index) { $0.name = name }
             }
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
@@ -195,6 +196,11 @@ struct TrackDispatcher {
             switch InputValidation.int(params, keys: ["index", "stack"], range: 0...999_999, label: "index") {
             case .success(let parsed): index = parsed
             case .failure(let message): return error(message)
+            }
+            let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(index)])
+            guard kind.isSuccess else { return error(kind.message) }
+            guard kind.message.contains("\"folder\"") else {
+                return error("Track \(index) is a summing stack. Flattening it deletes its channel strip and plugins, so do it in Logic if you mean to.")
             }
             let result = await router.route(operation: "track.flatten_stack", params: ["index": String(index)])
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)

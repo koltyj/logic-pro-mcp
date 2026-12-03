@@ -331,9 +331,14 @@ actor AccessibilityChannel: Channel {
         }
     }
 
-    private static func stackCount() -> Int {
-        AXLogicProElements.allTrackHeaders().filter(AXValueExtractors.isStackHeader).count
+    private static func stackRows() -> [SessionOrganizer.StackRow] {
+        AXLogicProElements.allTrackHeaders().enumerated().compactMap { row, header in
+            guard AXValueExtractors.isStackHeader(header) else { return nil }
+            return SessionOrganizer.StackRow(index: row, name: AXValueExtractors.extractTrackState(from: header, index: row).name)
+        }
     }
+
+    private static func stackCount() -> Int { stackRows().count }
 
     private func waitForStackCount(_ isDone: (Int) -> Bool) async -> Bool {
         for _ in 0..<60 {
@@ -373,7 +378,7 @@ actor AccessibilityChannel: Channel {
         case .success(let resolved): rows = resolved
         case .failure(let failure): return .error(failure.message)
         }
-        let stacksBefore = Self.stackCount()
+        let stacksBefore = Self.stackRows()
         if let failure = pressMenu(["Track", "Create Track Stack…"]) {
             return .error(failure)
         }
@@ -387,10 +392,12 @@ actor AccessibilityChannel: Channel {
             await cancelDialog()
             return .error("Could not press Create in the Create Track Stack dialog")
         }
-        guard await waitForStackCount({ $0 > stacksBefore }) else {
+        guard await waitForStackCount({ $0 > stacksBefore.count }) else {
             return .error("Logic did not create the track stack")
         }
-        let stackIndex = rows.min() ?? 0
+        guard let stackIndex = SessionOrganizer.newStackRow(before: stacksBefore, after: Self.stackRows()) else {
+            return .error("Logic created a track stack but its row could not be found, so it was not named")
+        }
         if let name = params["name"], !name.isEmpty {
             let renamed = renameTrack(params: ["index": String(stackIndex), "name": name])
             guard renamed.isSuccess else {
@@ -413,6 +420,14 @@ actor AccessibilityChannel: Channel {
         if let failure = await selectTracks([index]) {
             return .error(failure)
         }
+        // AppKit refreshes a menu item's enabled state only when its menu opens,
+        // so open the Track menu before reading and close it after.
+        guard let trackMenu = AXLogicProElements.menuItem(path: ["Track"]),
+              AXHelpers.performAction(trackMenu, kAXPressAction) else {
+            return .error("Cannot open the Track menu to tell whether track \(index) is a folder or summing stack")
+        }
+        defer { AXHelpers.performAction(trackMenu, kAXCancelAction) }
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return .error("Cancelled") }
         guard let convert = AXLogicProElements.menuItem(path: ["Track", "Convert Folder Stack to Summing Stack"]),
               let enabled: Bool = AXHelpers.getAttribute(convert, kAXEnabledAttribute) else {
             return .error("Cannot read whether track \(index) is a folder or summing stack")

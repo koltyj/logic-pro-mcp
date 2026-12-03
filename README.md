@@ -20,7 +20,7 @@ logic_organize({dry_run: true})       # show the plan, change nothing
 
 1. **Renames.** Strips `.wav`/`.aif` extensions, underscores and Logic's `copy` suffixes ("Lead_Vox_01.wav" becomes "Lead Vox 01").
 2. **Colors.** Gives each group its own Logic palette color.
-3. **Stacks.** Puts every group with 2 or more tracks into a named track stack ("Drums", "Vocals"...). Folder stacks by default, summing stacks with `stack_kind: "summing"`.
+3. **Stacks.** Puts every group (except other) with 2 or more loose tracks into a named track stack ("Drums", "Vocals"...). Folder stacks by default, summing stacks with `stack_kind: "summing"`.
 
 You can fix anything it gets wrong in the same call: `names: {"3": "Kick In"}`, `categories: {"7": "fx"}`, `colors: {"drums": 2}`, or switch a step off with `rename: false`, `color: false` or `stack: false`. If a step fails, it stops and reports what it already did.
 
@@ -41,8 +41,11 @@ Notes on how these work:
 
 - **Colors are numbered** like the swatches in Logic's color palette ("Color 1", "Color 2"...).
 - **Color readback is limited.** Logic does not report a track's color to Accessibility. `logic://tracks` shows the colors this server set; colors set by hand in Logic show as `null`.
-- **Adding to or removing from a stack** works by ungrouping the folder stack and stacking the new set of tracks again, because Logic has no "move into stack" command. Summing stacks are refused: ungrouping one deletes its channel strip and plugins.
+- **Adding to or removing from a stack** works by ungrouping the folder stack and stacking the new set of tracks again, because Logic has no "move into stack" command.
+- **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them, because ungrouping a summing stack deletes its channel strip and plugins.
+- **One command at a time.** Track and organize calls queue behind each other, so two calls sent at once can't act on each other's selection.
 - **Stack membership** is read from open stacks. A closed stack's tracks are hidden from Accessibility, so open it first.
+- **Tested against recorded Logic data, not a live run yet.** The menu names come from Logic 13's own text files. If a dialog doesn't match on your Logic version, the command fails and says what it couldn't find, without changing anything else.
 - **Selection.** Color and stack commands select tracks first and check that Logic took the selection before acting. If your Logic version ignores that selection, select the tracks yourself and pass `use_selection: true`.
 
 ## How It Works

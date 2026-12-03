@@ -67,6 +67,7 @@ actor LogicProServer {
         // Capture for closures
         let router = self.router
         let cache = self.cache
+        let trackGate = SerialGate()
 
         await server.withMethodHandler(CallTool.self) { params in
             let name = params.name
@@ -82,12 +83,16 @@ actor LogicProServer {
                 )
 
             case "logic_tracks":
-                return await TrackDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                return await trackGate.run {
+                    await TrackDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_organize":
-                return await OrganizeDispatcher.handle(params: cmdParams, router: router, cache: cache)
+                return await trackGate.run {
+                    await OrganizeDispatcher.handle(params: cmdParams, router: router, cache: cache)
+                }
 
             case "logic_mixer":
                 return await MixerDispatcher.handle(

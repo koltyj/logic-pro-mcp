@@ -193,6 +193,20 @@ enum SessionOrganizer {
         return hits.map(\.id)
     }
 
+    struct StackRow: Equatable, Sendable {
+        let index: Int
+        let name: String
+    }
+
+    /// Row of the one stack header that appeared between two reads of the
+    /// track list: the first place the ordered stack names stop matching.
+    static func newStackRow(before: [StackRow], after: [StackRow]) -> Int? {
+        guard after.count == before.count + 1 else { return nil }
+        let split = before.indices.first { before[$0].name != after[$0].name } ?? before.count
+        guard after[(split + 1)...].map(\.name) == before[split...].map(\.name) else { return nil }
+        return after[split].index
+    }
+
     /// Track indices for a stack rebuild: flatten the stack at `stackIndex`
     /// (which removes its main track), then stack the new member set.
     /// Returns nil when nothing would be left in the stack.
