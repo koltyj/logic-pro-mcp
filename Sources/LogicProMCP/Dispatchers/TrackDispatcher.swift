@@ -2,43 +2,6 @@ import Foundation
 import MCP
 
 struct TrackDispatcher {
-    static let tool = Tool(
-        name: "logic_tracks",
-        description: """
-            Track actions in Logic Pro. \
-            Commands: select, create_audio, create_instrument, create_drummer, \
-            create_external_midi, delete, duplicate, rename, mute, solo, arm, \
-            set_color, create_stack, flatten_stack, stack_add, stack_remove. \
-            Params by command: \
-            select -> { index: Int } or { name: String }; \
-            rename -> { index: Int, name: String }; \
-            mute/solo/arm -> { index: Int, enabled: Bool }; \
-            set_color -> { indices: [Int], color: Int } (1-96: Logic's palette, 4 rows of 24, top-left is 1); \
-            create_stack -> { indices: [Int], kind: "folder"|"summing", name?: String }; \
-            flatten_stack -> { index: Int } (the stack's main track); \
-            stack_add / stack_remove -> { stack: Int, indices: [Int] } (folder stacks); \
-            set_color and create_stack accept { use_selection: true } instead of indices \
-            to act on the tracks already selected in Logic; \
-            create_* -> {} (creates at current position); \
-            delete/duplicate -> { index: Int }. \
-            To clean up a whole session in one call, use logic_organize.
-            """,
-        inputSchema: .object([
-            "type": .string("object"),
-            "properties": .object([
-                "command": .object([
-                    "type": .string("string"),
-                    "description": .string("Track command to execute"),
-                ]),
-                "params": .object([
-                    "type": .string("object"),
-                    "description": .string("Command-specific parameters"),
-                ]),
-            ]),
-            "required": .array([.string("command")]),
-        ])
-    )
-
     static func handle(
         command: String,
         params: [String: Value],
@@ -78,10 +41,6 @@ struct TrackDispatcher {
 
         case "create_drummer":
             let result = await router.route(operation: "track.create_drummer")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
-        case "create_external_midi":
-            let result = await router.route(operation: "track.create_external_midi")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "delete":
@@ -226,7 +185,7 @@ struct TrackDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, create_external_midi, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
+                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
                 isError: true
             )
         }

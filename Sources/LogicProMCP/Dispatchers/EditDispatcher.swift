@@ -2,32 +2,6 @@ import Foundation
 import MCP
 
 struct EditDispatcher {
-    static let tool = Tool(
-        name: "logic_edit",
-        description: """
-            Editing actions in Logic Pro. \
-            Commands: undo, redo, cut, copy, paste, delete, select_all, \
-            split, join, quantize, bounce_in_place, normalize, duplicate. \
-            Params by command: \
-            quantize -> { value: String } ("1/4", "1/8", "1/16", etc.); \
-            Most others -> {} (operate on current selection)
-            """,
-        inputSchema: .object([
-            "type": .string("object"),
-            "properties": .object([
-                "command": .object([
-                    "type": .string("string"),
-                    "description": .string("Edit command to execute"),
-                ]),
-                "params": .object([
-                    "type": .string("object"),
-                    "description": .string("Command-specific parameters"),
-                ]),
-            ]),
-            "required": .array([.string("command")]),
-        ])
-    )
-
     static func handle(
         command: String,
         params: [String: Value],
@@ -83,10 +57,6 @@ struct EditDispatcher {
             let result = await router.route(operation: "edit.bounce_in_place")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
-        case "normalize":
-            let result = await router.route(operation: "edit.normalize")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
         case "duplicate":
             let result = await router.route(operation: "edit.select_all")
             guard result.isSuccess else {
@@ -101,7 +71,7 @@ struct EditDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown edit command: \(command). Available: undo, redo, cut, copy, paste, delete, select_all, split, join, quantize, bounce_in_place, normalize, duplicate")],
+                content: [.text("Unknown edit command: \(command). Available: undo, redo, cut, copy, paste, delete, select_all, split, join, quantize, bounce_in_place, duplicate")],
                 isError: true
             )
         }

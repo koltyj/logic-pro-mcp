@@ -20,3 +20,28 @@ jobs:
 
       - name: Run tests
         run: swift test
+
+  linux-listing:
+    # Glama and other directories inspect the tool list on Linux.
+    runs-on: ubuntu-latest
+    container: swift:6.4.3-noble
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Build the Linux listing server
+        run: swift build --product logic-pro-mcp-listing
+
+      - name: Answers tools/list
+        run: |
+          set -euo pipefail
+          printf '%s\n' \
+            '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            '{"jsonrpc":"2.0","method":"notifications/initialized"}' \
+            '{"jsonrpc":"2.0","id":2,"method":"tools/list"}' \
+            | (cat; sleep 2) | timeout 30 "$(swift build --show-bin-path)/logic-pro-mcp-listing" > out.jsonl
+          count="$(grep '"id":2' out.jsonl | grep -o '"name":"logic_[a-z]*"' | sort -u | wc -l)"
+          echo "tools listed: $count"
+          [ "$count" -eq 9 ]

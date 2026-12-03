@@ -7,11 +7,11 @@
     "url": "https://github.com/koltyj/logic-pro-mcp",
     "source": "github"
   },
-  "version": "0.2.2",
+  "version": "0.2.3",
   "packages": [
     {
       "registryType": "mcpb",
-      "identifier": "https://github.com/koltyj/logic-pro-mcp/releases/download/v0.2.2/logic-pro-mcp.mcpb",
+      "identifier": "https://github.com/koltyj/logic-pro-mcp/releases/download/v0.2.3/logic-pro-mcp.mcpb",
       "fileSha256": "0000000000000000000000000000000000000000000000000000000000000000",
       "transport": { "type": "stdio" }
     }

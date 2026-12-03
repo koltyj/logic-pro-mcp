@@ -1,10 +1,9 @@
-import Foundation
 import MCP
 
 /// Registers MCP resources for zero-cost state reads.
 /// Resources are URI-addressable data pulled on demand — they don't appear in the tool list.
-struct ResourceProvider {
-    static let resources: [Resource] = [
+public enum ResourceProvider {
+    public static let resources: [Resource] = [
         Resource(
             name: "Transport State",
             uri: "logic://transport/state",
@@ -43,7 +42,7 @@ struct ResourceProvider {
         ),
     ]
 
-    static let templates: [Resource.Template] = [
+    public static let templates: [Resource.Template] = [
         Resource.Template(
             uriTemplate: "logic://tracks/{index}",
             name: "Track Detail",

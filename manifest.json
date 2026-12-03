@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "logic-pro-mcp",
   "display_name": "Logic Pro MCP",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Organize Logic Pro sessions from Claude: one call renames, colors and stacks every track. Plus transport, mixer, MIDI and project control.",
   "long_description": "logic_organize sorts every track into a group by its name (drums, bass, vocals, guitars, keys, orchestral, synths, fx), cleans up names like Audio_14.wav, gives each group its own color, and puts each group into a folder or summing track stack. Logic must be running on macOS 14 or later, with Accessibility and Automation permission granted.",
   "author": { "name": "Kolton Jacobs", "url": "https://github.com/koltyj" },
@@ -19,11 +19,11 @@
     { "name": "logic_organize", "description": "Rename, color and stack every track in the session in one call" },
     { "name": "logic_tracks", "description": "Select, create, rename, color, stack, mute, solo and arm tracks" },
     { "name": "logic_transport", "description": "Play, stop, record, tempo and position" },
-    { "name": "logic_mixer", "description": "Volume, pan and plug-ins" },
+    { "name": "logic_mixer", "description": "Track volume, pan and master volume" },
     { "name": "logic_midi", "description": "Send notes, chords, CC and MMC" },
     { "name": "logic_edit", "description": "Undo, redo, cut, copy, paste, quantize and split" },
-    { "name": "logic_navigate", "description": "Go to bars and markers, zoom and switch views" },
-    { "name": "logic_project", "description": "New, open, save, bounce, launch and quit" },
+    { "name": "logic_navigate", "description": "Show or hide views, zoom to fit and add markers" },
+    { "name": "logic_project", "description": "New, open, save, close, launch and quit" },
     { "name": "logic_system", "description": "Health, permissions and help" }
   ],
   "compatibility": { "platforms": ["darwin"] }

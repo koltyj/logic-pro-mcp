@@ -2,34 +2,6 @@ import Foundation
 import MCP
 
 struct ProjectDispatcher {
-    static let tool = Tool(
-        name: "logic_project",
-        description: """
-            Project lifecycle in Logic Pro. \
-            Commands: new, open, save, save_as, close, bounce, launch, quit. \
-            Params by command: \
-            open -> { path: String }; \
-            save_as -> { path: String }; \
-            bounce -> {} (opens bounce dialog); \
-            launch/quit -> {} (app lifecycle); \
-            Others -> {}
-            """,
-        inputSchema: .object([
-            "type": .string("object"),
-            "properties": .object([
-                "command": .object([
-                    "type": .string("string"),
-                    "description": .string("Project command to execute"),
-                ]),
-                "params": .object([
-                    "type": .string("object"),
-                    "description": .string("Command-specific parameters"),
-                ]),
-            ]),
-            "required": .array([.string("command")]),
-        ])
-    )
-
     static func handle(
         command: String,
         params: [String: Value],
@@ -77,10 +49,6 @@ struct ProjectDispatcher {
             let result = await router.route(operation: "project.close")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
-        case "bounce":
-            let result = await router.route(operation: "project.bounce")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
         case "launch":
             if ProcessUtils.isLogicProRunning {
                 return CallTool.Result(content: [.text("Logic Pro is already running")], isError: false)
@@ -113,7 +81,7 @@ struct ProjectDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown project command: \(command). Available: new, open, save, save_as, close, bounce, launch, quit")],
+                content: [.text("Unknown project command: \(command). Available: new, open, save, save_as, close, launch, quit")],
                 isError: true
             )
         }

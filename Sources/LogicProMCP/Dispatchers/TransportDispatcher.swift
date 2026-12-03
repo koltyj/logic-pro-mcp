@@ -2,35 +2,6 @@ import Foundation
 import MCP
 
 struct TransportDispatcher {
-    static let tool = Tool(
-        name: "logic_transport",
-        description: """
-            Control Logic Pro transport. \
-            Commands: play, stop, record, pause, rewind, fast_forward, \
-            toggle_cycle, toggle_metronome, set_tempo, goto_position, \
-            set_cycle_range, toggle_count_in. \
-            Params by command: \
-            set_tempo -> { tempo: Float } (20.0-999.0); \
-            goto_position -> { bar: Int } or { time: "HH:MM:SS:FF" }; \
-            set_cycle_range -> { start: Int, end: Int } (bar numbers); \
-            Others -> {} (no params)
-            """,
-        inputSchema: .object([
-            "type": .string("object"),
-            "properties": .object([
-                "command": .object([
-                    "type": .string("string"),
-                    "description": .string("Transport command to execute"),
-                ]),
-                "params": .object([
-                    "type": .string("object"),
-                    "description": .string("Command-specific parameters"),
-                ]),
-            ]),
-            "required": .array([.string("command")]),
-        ])
-    )
-
     static func handle(
         command: String,
         params: [String: Value],
