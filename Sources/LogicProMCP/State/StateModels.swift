@@ -42,8 +42,9 @@ struct TrackState: Sendable, Codable, Identifiable {
     var color: Int?
     /// True for a track stack's main track (folder or summing).
     var isStack: Bool = false
-    /// Index of the stack this track sits in, when the stack is open.
-    var stackIndex: Int?
+    /// Logic's own track number. A closed stack hides its tracks, which shows
+    /// up as a gap in these numbers right after the stack.
+    var number: Int?
 }
 
 /// Mixer channel strip state (extends track with routing info).

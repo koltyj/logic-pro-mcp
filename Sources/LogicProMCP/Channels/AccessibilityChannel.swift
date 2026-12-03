@@ -71,6 +71,8 @@ actor AccessibilityChannel: Channel {
             return await flattenTrackStack(params: params)
         case "track.get_stack_kind":
             return await getStackKind(params: params)
+        case "track.close_stacks":
+            return await closeStacks()
 
         // MARK: - Mixer reads
         case "mixer.get_state":
@@ -194,15 +196,8 @@ actor AccessibilityChannel: Channel {
         if headers.isEmpty {
             return .error("No track headers found — is a project open?")
         }
-        var tracks = headers.enumerated().map { index, header in
+        let tracks = headers.enumerated().map { index, header in
             AXValueExtractors.extractTrackState(from: header, index: index)
-        }
-        let membership = SessionOrganizer.stackMembership(
-            indents: headers.map(AXValueExtractors.nameFieldX),
-            isStack: tracks.map(\.isStack)
-        )
-        for row in tracks.indices {
-            tracks[row].stackIndex = membership[row]
         }
         return encodeResult(tracks)
     }
@@ -528,6 +523,35 @@ actor AccessibilityChannel: Channel {
             return .error("Cannot read whether track \(index) is a folder or summing stack")
         }
         return .success("{\"index\":\(index),\"kind\":\"\(enabled ? "folder" : "summing")\"}")
+    }
+
+    /// Close every open stack, so each stack's tracks show up as a gap in
+    /// Logic's track numbers. The arrow ignores AXPress (measured on Logic 13),
+    /// so this clicks it.
+    private func closeStacks() async -> ChannelResult {
+        var closed = 0
+        for _ in 0..<100 {
+            let open = AXLogicProElements.allTrackHeaders()
+                .compactMap(AXValueExtractors.stackArrow)
+                .first { (AXHelpers.getValue($0) as? NSNumber)?.intValue == 1 }
+            guard let arrow = open else { return .success("{\"closed\":\(closed)}") }
+            guard await ProcessUtils.ensureLogicFrontmost() else {
+                return .error("Could not bring Logic Pro to the front to close a track stack")
+            }
+            guard let frame = AXHelpers.frame(arrow), Self.click(at: CGPoint(x: frame.midX, y: frame.midY)) else {
+                return .error("Could not click a track stack's arrow")
+            }
+            var shut = false
+            for _ in 0..<20 where !shut {
+                shut = (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == 0
+                if !shut {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return .error("Cancelled") }
+                }
+            }
+            guard shut else { return .error("Clicked a track stack's arrow but the stack stayed open") }
+            closed += 1
+        }
+        return .error("Could not close all track stacks")
     }
 
     private func flattenTrackStack(params: [String: String]) async -> ChannelResult {

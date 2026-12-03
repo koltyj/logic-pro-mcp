@@ -9,7 +9,7 @@
 - `logic_tracks create_stack`: folder or summing stacks from a list of tracks, with an optional name.
 - `logic_tracks flatten_stack`, `stack_add` and `stack_remove`. Add and remove rebuild folder stacks. All three refuse summing stacks, so their channel strip and plugins are never deleted.
 - `use_selection: true` on `set_color` and `create_stack` to act on the tracks already selected in Logic.
-- `logic://tracks` now reports `color`, `isStack` and `stackIndex` for each track.
+- `logic://tracks` now reports `color`, `isStack` and Logic's track `number` for each track.
 
 ### Changed
 

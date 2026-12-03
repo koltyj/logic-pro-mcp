@@ -135,7 +135,8 @@ struct SystemDispatcher {
 
                 Clean up a whole session in one call: logic_organize (see help category "organize").
                 Read state via resources: logic://tracks, logic://tracks/{index}
-                (each track has color, isStack and stackIndex)
+                (each track has color, isStack and number; a closed stack's tracks
+                are the numbers it skips)
                 """
 
         case "organize":

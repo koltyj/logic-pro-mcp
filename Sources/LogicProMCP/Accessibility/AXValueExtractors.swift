@@ -108,7 +108,8 @@ enum AXValueExtractors {
             isSelected: selected,
             volume: 0.0,
             pan: 0.0,
-            isStack: isStackHeader(header)
+            isStack: isStackHeader(header),
+            number: trackNumber(fromHeaderDescription: AXHelpers.getDescription(header))
         )
     }
 
@@ -286,14 +287,17 @@ enum AXValueExtractors {
 
     /// A track stack's main track carries the stack's disclosure arrow.
     static func isStackHeader(_ header: AXUIElement) -> Bool {
-        AXHelpers.findChild(of: header, role: kAXDisclosureTriangleRole) != nil
+        stackArrow(header) != nil
     }
 
-    /// Screen x of a header's name field. Subtracks sit indented under their stack.
-    static func nameFieldX(_ header: AXUIElement) -> Double? {
-        guard let field = AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 3),
-              let value: AXValue = AXHelpers.getAttribute(field, kAXPositionAttribute) else { return nil }
-        var point = CGPoint.zero
-        return AXValueGetValue(value, .cgPoint, &point) ? Double(point.x) : nil
+    /// Logic labels each track header "Track 19 “Reverb”".
+    static func trackNumber(fromHeaderDescription description: String?) -> Int? {
+        guard let description, description.hasPrefix("Track ") else { return nil }
+        return Int(description.dropFirst(6).prefix { $0.isNumber })
+    }
+
+    /// Open (1) or closed (0) state of a stack's disclosure arrow; nil for other tracks.
+    static func stackArrow(_ header: AXUIElement) -> AXUIElement? {
+        AXHelpers.findChild(of: header, role: kAXDisclosureTriangleRole)
     }
 }

@@ -91,14 +91,13 @@ final class SessionOrganizerTests: XCTestCase {
     }
 
     func testPlanLeavesExistingStacksAlone() {
+        // organize closes every stack first, so tracks already in a stack are hidden.
         var drumsStack = track(0, "Drums")
         drumsStack.isStack = true
-        var kickInStack = track(1, "Kick")
-        kickInStack.stackIndex = 0
-        let tracks = [drumsStack, kickInStack, track(2, "Snare"), track(3, "Tom")]
+        let tracks = [drumsStack, track(1, "Snare"), track(2, "Tom")]
         let plan = SessionOrganizer.plan(tracks: tracks)
         XCTAssertEqual(plan.stacks.first?.memberNames, ["Snare", "Tom"])
-        XCTAssertFalse(plan.colors.flatMap(\.indices).contains(0), "stack main tracks are colored by their stack step")
+        XCTAssertFalse(plan.colors.flatMap(\.indices).contains(0), "stack main tracks keep their own color")
     }
 
     func testLocateRefusesAmbiguousNames() {
@@ -108,11 +107,32 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertNil(SessionOrganizer.locate(names: ["Kick", "Clap"], in: tracks))
     }
 
-    func testRebuildIndicesAccountForTheRemovedMainTrack() {
-        // Stack at 2 holds 3 and 4. Adding 7, removing 4: after flattening, row 3 -> 2 and 7 -> 6.
-        XCTAssertEqual(SessionOrganizer.rebuildIndices(stackIndex: 2, members: [3, 4], adding: [7], removing: [4]), [2, 6])
-        XCTAssertEqual(SessionOrganizer.rebuildIndices(stackIndex: 2, members: [3, 4], adding: [0], removing: []), [0, 2, 3])
-        XCTAssertNil(SessionOrganizer.rebuildIndices(stackIndex: 2, members: [3], adding: [], removing: [3]))
+    func testTrackNumbersComeFromLogicsHeaderLabel() {
+        XCTAssertEqual(AXValueExtractors.trackNumber(fromHeaderDescription: "Track 19 “Reverb”"), 19)
+        XCTAssertNil(AXValueExtractors.trackNumber(fromHeaderDescription: "Reverb"))
+        XCTAssertNil(AXValueExtractors.trackNumber(fromHeaderDescription: nil))
+    }
+
+    func testClosedStackContentsAreTheNumbersItSkips() {
+        // Read from Logic 13 after organize: Beat 1, Record Track 2, Vocals 3, FX 18, Stereo Out 21.
+        var vocals = numbered(2, "Vocals", 3)
+        vocals.isStack = true
+        var fx = numbered(3, "FX", 18)
+        fx.isStack = true
+        let tracks = [numbered(0, "Beat", 1), numbered(1, "Record Track", 2), vocals, fx, numbered(4, "Stereo Out", 21)]
+        XCTAssertEqual(SessionOrganizer.stackContents(tracks), [3: 4...17, 18: 19...20])
+
+        var open = numbered(1, "FX", 2)
+        open.isStack = true
+        XCTAssertEqual(SessionOrganizer.stackContents([numbered(0, "Beat", 1), open, numbered(2, "Reverb", 3)]), [:],
+                       "an open stack skips no numbers")
+    }
+
+    func testRebuildNumbersAccountForTheRemovedMainTrack() {
+        // FX is track 18 holding 19 and 20. Add Beat (1), remove Delay (20).
+        // Flattening deletes track 18, so 19 becomes 18.
+        XCTAssertEqual(SessionOrganizer.rebuildNumbers(stack: 18, contents: 19...20, adding: [1], removing: [20]), [1, 18])
+        XCTAssertNil(SessionOrganizer.rebuildNumbers(stack: 18, contents: 19...19, adding: [], removing: [19]))
     }
 
     func testNewStackRowIsTheStackThatAppeared() {
@@ -172,15 +192,6 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertEqual(AccessibilityChannel.paletteRelativePoint(25), CGPoint(x: 57.5, y: 67.5))
         XCTAssertNil(AccessibilityChannel.paletteRelativePoint(0))
         XCTAssertNil(AccessibilityChannel.paletteRelativePoint(97))
-    }
-
-    func testStackMembershipFromIndent() {
-        let membership = SessionOrganizer.stackMembership(
-            indents: [100, 100, 118, 118, 100, 100, 118],
-            isStack: [false, true, false, false, false, true, false]
-        )
-        XCTAssertEqual(membership, [nil, nil, 1, 1, nil, nil, 5])
-        XCTAssertEqual(SessionOrganizer.stackMembership(indents: [nil, nil], isStack: [true, false]), [nil, nil])
     }
 
     func testCacheKeepsAssignedColorsAcrossPollsAndRenames() async {
@@ -251,12 +262,14 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertEqual(calls.last?.params, ["use_selection": "true", "kind": "summing", "name": "Drums"])
     }
 
-    func testStackAddRebuildsAFolderStack() async {
-        var stack = track(1, "Drums")
-        stack.isStack = true
-        var kick = track(2, "Kick")
-        kick.stackIndex = 1
-        let channel = FakeLogicChannel(tracks: [track(0, "Clap"), stack, kick], stackKind: "folder")
+    func testStackAddRebuildsAFolderStackByTrackNumber() async {
+        // Clap 1, closed stack Drums 2 holding Kick 3, Snare 4.
+        var drums = numbered(1, "Drums", 2)
+        drums.isStack = true
+        let start = [numbered(0, "Clap", 1), drums, numbered(2, "Snare", 4)]
+        // After flattening, Drums is gone and Kick shows up as track 2.
+        let flat = [numbered(0, "Clap", 1), numbered(1, "Kick", 2), numbered(2, "Snare", 3)]
+        let channel = FakeLogicChannel(tracks: start, stackKind: "folder", script: [start, start, flat])
         let (router, cache) = await setUp(channel)
 
         let result = await TrackDispatcher.handle(
@@ -265,24 +278,26 @@ final class TrackOrganizeDispatchTests: XCTestCase {
             router: router, cache: cache
         )
 
-        XCTAssertFalse(result.isError == true)
+        XCTAssertFalse(result.isError == true, text(result))
         let operations = await channel.calls.map(\.operation)
-        XCTAssertEqual(operations, ["track.get_tracks", "track.get_stack_kind", "track.flatten_stack", "track.create_stack"])
+        XCTAssertEqual(operations, [
+            "track.get_tracks", "track.close_stacks", "track.get_tracks", "track.get_stack_kind",
+            "track.flatten_stack", "track.get_tracks", "track.create_stack",
+        ])
         let create = await channel.calls.last
         XCTAssertEqual(create?.params, ["indices": "0,1", "kind": "folder", "name": "Drums"])
     }
 
     func testStackAddRefusesSummingStacksBeforeFlattening() async {
-        var stack = track(0, "Drums")
-        stack.isStack = true
-        var kick = track(1, "Kick")
-        kick.stackIndex = 0
-        let channel = FakeLogicChannel(tracks: [stack, kick, track(2, "Clap")], stackKind: "summing")
+        var drums = numbered(0, "Drums", 1)
+        drums.isStack = true
+        let tracks = [drums, numbered(1, "Clap", 3)]
+        let channel = FakeLogicChannel(tracks: tracks, stackKind: "summing")
         let (router, cache) = await setUp(channel)
 
         let result = await TrackDispatcher.handle(
             command: "stack_add",
-            params: ["stack": .int(0), "indices": .array([.int(2)])],
+            params: ["stack": .int(0), "indices": .array([.int(1)])],
             router: router, cache: cache
         )
 
@@ -341,8 +356,8 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertFalse(result.isError == true, text(result))
         let mutations = await channel.calls.map(\.operation).filter { $0 != "track.get_tracks" }
         XCTAssertEqual(mutations, [
-            "track.rename", "track.set_color", "track.set_color", "track.create_stack",
-        ], "a new stack takes its first track's color, so it is not colored again")
+            "track.close_stacks", "track.rename", "track.set_color", "track.set_color", "track.create_stack",
+        ], "stacks close first; a new stack takes its first track's color, so it is not colored again")
         let create = await channel.calls.first { $0.operation == "track.create_stack" }
         XCTAssertEqual(create?.params, ["indices": "0,1", "kind": "folder", "name": "Drums"])
     }
@@ -399,6 +414,12 @@ private func track(_ id: Int, _ name: String) -> TrackState {
     TrackState(id: id, name: name, type: .audio)
 }
 
+private func numbered(_ id: Int, _ name: String, _ number: Int) -> TrackState {
+    var state = track(id, name)
+    state.number = number
+    return state
+}
+
 /// Stands in for the Accessibility channel: serves a track list, applies
 /// renames and stacking to it, and records every call.
 private actor FakeLogicChannel: Channel {
@@ -407,11 +428,15 @@ private actor FakeLogicChannel: Channel {
     private var tracks: [TrackState]
     private let stackKind: String
     private let failing: String?
+    /// Track lists to return from successive reads, for flows whose Logic-side
+    /// effect the fake does not model. Empty means serve `tracks`.
+    private var script: [[TrackState]]
 
-    init(tracks: [TrackState], stackKind: String = "folder", failing: String? = nil) {
+    init(tracks: [TrackState], stackKind: String = "folder", failing: String? = nil, script: [[TrackState]] = []) {
         self.tracks = tracks
         self.stackKind = stackKind
         self.failing = failing
+        self.script = script
     }
 
     func start() async throws {}
@@ -423,7 +448,7 @@ private actor FakeLogicChannel: Channel {
         if operation == failing { return .error("\(operation) failed") }
         switch operation {
         case "track.get_tracks":
-            let data = try! JSONEncoder().encode(tracks)
+            let data = try! JSONEncoder().encode(script.isEmpty ? tracks : script.removeFirst())
             return .success(String(decoding: data, as: UTF8.self))
         case "track.rename":
             if let index = params["index"].flatMap(Int.init), let name = params["name"], tracks.indices.contains(index) {
@@ -443,7 +468,6 @@ private actor FakeLogicChannel: Channel {
             tracks = tracks.enumerated().map { offset, track in
                 var copy = TrackState(id: offset, name: track.name, type: track.type)
                 copy.isStack = track.isStack
-                copy.stackIndex = members.contains { $0.name == track.name } ? top : track.stackIndex
                 return copy
             }
             return .success("{\"stackIndex\":\(top)}")

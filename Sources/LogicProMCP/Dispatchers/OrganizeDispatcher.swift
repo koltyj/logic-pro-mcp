@@ -100,6 +100,12 @@ struct OrganizeDispatcher {
         case .success(let parsed): options = parsed
         case .failure(let message): return CallTool.Result(content: [.text(message)], isError: true)
         }
+        // A closed stack hides its tracks, so with every stack closed the visible
+        // tracks are exactly the ones not yet in a stack.
+        if !options.dryRun {
+            let closed = await router.route(operation: "track.close_stacks")
+            guard closed.isSuccess else { return CallTool.Result(content: [.text(closed.message)], isError: true) }
+        }
         let tracks: [TrackState]
         switch await TrackDispatcher.refreshTracks(router: router, cache: cache) {
         case .success(let fresh): tracks = fresh

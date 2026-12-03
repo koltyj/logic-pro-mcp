@@ -173,7 +173,7 @@ enum SessionOrganizer {
         if stack {
             let groups = Category.allCases.filter { $0 != .other }.compactMap { category -> (Category, [Int])? in
                 let members = tracks
-                    .filter { !$0.isStack && $0.stackIndex == nil && categories[$0.id] == category }
+                    .filter { !$0.isStack && categories[$0.id] == category }
                     .map(\.id)
                 return members.count >= 2 ? (category, members) : nil
             }
@@ -197,12 +197,12 @@ enum SessionOrganizer {
         )
     }
 
-    /// Find the loose tracks (not stacks, not inside a stack) carrying exactly
+    /// Find the visible tracks (not stacks) carrying exactly
     /// `names`. Nil when the names do not match one-to-one, so a caller never
     /// selects a track it cannot account for.
     static func locate(names: [String], in tracks: [TrackState]) -> [Int]? {
         let wanted = Set(names)
-        let hits = tracks.filter { !$0.isStack && $0.stackIndex == nil && wanted.contains($0.name) }
+        let hits = tracks.filter { !$0.isStack && wanted.contains($0.name) }
         guard hits.map(\.name).sorted() == names.sorted() else { return nil }
         return hits.map(\.id)
     }
@@ -231,39 +231,24 @@ enum SessionOrganizer {
         return trackNames.indices.allSatisfy { stackRows.contains($0) || stripNames[$0] == trackNames[$0] }
     }
 
-    /// Track indices for a stack rebuild: flatten the stack at `stackIndex`
-    /// (which removes its main track), then stack the new member set.
-    /// Returns nil when nothing would be left in the stack.
-    static func rebuildIndices(
-        stackIndex: Int,
-        members: [Int],
-        adding: [Int],
-        removing: [Int]
-    ) -> [Int]? {
-        let kept = Set(members).union(adding).subtracting(removing).subtracting([stackIndex])
-        guard !kept.isEmpty else { return nil }
-        return kept.sorted().map { $0 > stackIndex ? $0 - 1 : $0 }
+    /// Track numbers inside each closed stack, keyed by the stack's own number:
+    /// the numbers between the stack and the next visible track.
+    static func stackContents(_ tracks: [TrackState]) -> [Int: ClosedRange<Int>] {
+        var contents: [Int: ClosedRange<Int>] = [:]
+        for (row, track) in tracks.enumerated() where track.isStack {
+            guard let number = track.number, row + 1 < tracks.count,
+                  let next = tracks[row + 1].number, next > number + 1 else { continue }
+            contents[number] = (number + 1)...(next - 1)
+        }
+        return contents
     }
 
-    /// Which open stack each row belongs to, from the x offset of each row's name
-    /// field. Subtracks sit indented under their stack's main track.
-    static func stackMembership(indents: [Double?], isStack: [Bool]) -> [Int?] {
-        let known = indents.compactMap { $0 }
-        guard let base = known.min() else { return Array(repeating: nil, count: indents.count) }
-        var result: [Int?] = Array(repeating: nil, count: indents.count)
-        var openStacks: [(index: Int, indent: Double)] = []
-        for row in indents.indices {
-            let indent = indents[row] ?? base
-            while let last = openStacks.last, indent <= last.indent + 1 {
-                openStacks.removeLast()
-            }
-            if indent > base + 1 {
-                result[row] = openStacks.last?.index
-            }
-            if isStack[row] {
-                openStacks.append((row, indent))
-            }
-        }
-        return result
+    /// Track numbers to stack again after flattening stack `stack` (which
+    /// deletes its main track, so every later number drops by one).
+    /// Nil when nothing would be left in the stack.
+    static func rebuildNumbers(stack: Int, contents: ClosedRange<Int>, adding: [Int], removing: [Int]) -> [Int]? {
+        let kept = Set(contents).union(adding).subtracting(removing)
+        guard !kept.isEmpty else { return nil }
+        return kept.sorted().map { $0 > stack ? $0 - 1 : $0 }
     }
 }

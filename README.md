@@ -34,7 +34,7 @@ You can fix anything it gets wrong in the same call: `names: {"3": "Kick In"}`, 
 | Create a folder or summing stack | `logic_tracks("create_stack", {indices: [2, 3, 4], kind: "folder", name: "Drums"})` |
 | Ungroup a stack | `logic_tracks("flatten_stack", {index: 2})` |
 | Add tracks to / remove tracks from a folder stack | `logic_tracks("stack_add", {stack: 2, indices: [7]})` |
-| Read stack membership | `logic://tracks` (each track has `isStack` and `stackIndex`) |
+| Read stack membership | `logic://tracks` (each track has `isStack` and Logic's track `number`; a closed stack's tracks are the numbers it skips) |
 | Rename a track | `logic_tracks("rename", {index: 0, name: "Kick"})` |
 
 Notes on how these work:
@@ -44,7 +44,7 @@ Notes on how these work:
 - **Adding to or removing from a stack** works by ungrouping the folder stack and stacking the new set of tracks again, because Logic has no "move into stack" command.
 - **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them, because ungrouping a summing stack deletes its channel strip and plugins.
 - **One command at a time.** Track and organize calls queue behind each other, so two calls sent at once can't act on each other's selection.
-- **Stack membership** is read from open stacks. A closed stack's tracks are hidden from Accessibility, so open it first.
+- **Stack membership** comes from Logic's track numbers. A closed stack hides its tracks, so they show up as the numbers it skips. `stack_add`, `stack_remove` and `logic_organize` close open stacks first.
 - **Tested against recorded Logic data, not a live run yet.** The menu names come from Logic 13's own text files. If a dialog doesn't match on your Logic version, the command fails and says what it couldn't find, without changing anything else.
 - **Selection.** Color and stack commands select tracks first and check that Logic took the selection before acting. If your Logic version ignores that selection, select the tracks yourself and pass `use_selection: true`.
 
