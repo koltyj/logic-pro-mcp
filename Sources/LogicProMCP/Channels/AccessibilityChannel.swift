@@ -607,8 +607,14 @@ actor AccessibilityChannel: Channel {
         guard let button = finder(index) else {
             return .error("Track \(index) has no \(buttonName) button. Logic hides it on some track types, and when the track header is too narrow to show it.")
         }
-        let state = {
-            AXValueExtractors.extractCheckboxState(button) ?? AXValueExtractors.extractButtonState(button)
+        // Only a value that is clearly on or off counts; anything else means "can't read it".
+        let state = { () -> Bool? in
+            switch AXHelpers.getValue(button) {
+            case let number as NSNumber where number == 0 || number == 1: number.boolValue
+            case let text as String where ["0", "false"].contains(text.lowercased()): false
+            case let text as String where ["1", "true"].contains(text.lowercased()): true
+            default: nil
+            }
         }
         // The button flips on each press, so press only when it isn't already in the requested state.
         guard let current = state() else {
