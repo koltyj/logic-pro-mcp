@@ -243,23 +243,10 @@ actor AccessibilityChannel: Channel {
             return "Track at index \(missing) not found (\(headers.count) tracks)"
         }
         let wanted = Set(indices)
-        // Logic 13 ignores selection written to the track list but takes it from
-        // the Mixer. Use the Mixer only when its strips line up with the tracks
-        // row for row, so a strip index always names the same track.
-        if let mixer = AXLogicProElements.getMixerArea() {
-            let strips = AXHelpers.getChildren(mixer)
-            let headerNames = headers.map { AXValueExtractors.extractTrackState(from: $0, index: 0).name }
-            // A strip's AXDescription sometimes shows other text (measured: "140 1 4"),
-            // but its name field's value is always the track name.
-            let stripNames = strips.prefix(headers.count).map { strip in
-                AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
-                    .flatMap { AXHelpers.getValue($0) as? String } ?? ""
-            }
-            let stackRows = Set(headers.indices.filter { AXValueExtractors.isStackHeader(headers[$0]) })
-            if SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: headerNames, stackRows: stackRows) {
-                AXHelpers.setAttribute(mixer, kAXSelectedChildrenAttribute, indices.map { strips[$0] } as CFArray)
-                if await selectionSettles(headers, wanted) { return nil }
-            }
+        // Logic 13 ignores selection written to the track list but takes it from the Mixer.
+        if let (mixer, strips) = Self.alignedMixerStrips(headers) {
+            AXHelpers.setAttribute(mixer, kAXSelectedChildrenAttribute, indices.map { strips[$0] } as CFArray)
+            if await selectionSettles(headers, wanted) { return nil }
         }
         AXHelpers.setAttribute(rail, kAXSelectedChildrenAttribute, indices.map { headers[$0] } as CFArray)
         if await selectionSettles(headers, wanted) { return nil }
@@ -270,6 +257,25 @@ actor AccessibilityChannel: Channel {
         return "Logic did not accept the track selection \(indices), so nothing was changed. "
             + "Show the Mixer in the main window (press X in Logic) and try again, or select the "
             + "tracks in Logic yourself and repeat the call with use_selection: true."
+    }
+
+    /// The Mixer and its strips, only when the strips line up with the tracks
+    /// row for row, so a strip index always names the same track.
+    private static func alignedMixerStrips(_ headers: [AXUIElement]) -> (AXUIElement, [AXUIElement])? {
+        guard let mixer = AXLogicProElements.getMixerArea() else { return nil }
+        let strips = AXHelpers.getChildren(mixer)
+        let headerNames = headers.map { AXValueExtractors.extractTrackState(from: $0, index: 0).name }
+        // A strip's AXDescription sometimes shows other text (measured: "140 1 4"),
+        // but its name field's value is always the track name.
+        let stripNames = strips.prefix(headers.count).map { strip in
+            AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
+                .flatMap { AXHelpers.getValue($0) as? String } ?? ""
+        }
+        let stackRows = Set(headers.indices.filter { AXValueExtractors.isStackHeader(headers[$0]) })
+        guard SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: headerNames, stackRows: stackRows) else {
+            return nil
+        }
+        return (mixer, strips)
     }
 
     private func selectionSettles(_ headers: [AXUIElement], _ wanted: Set<Int>) async -> Bool {
@@ -493,41 +499,22 @@ actor AccessibilityChannel: Channel {
         return encodeResult(StackResult(stackIndex: stackIndex, kind: kindLabel, tracks: rows, name: params["name"]))
     }
 
-    /// Edit > Select Tracks > Folder Stack selects exactly the folder stacks, and
-    /// Summing Stack the summing ones (measured on Logic 13). The Track menu's
-    /// Convert command is not a usable signal: it stayed disabled with a folder
-    /// stack selected through the Mixer.
+    /// A summing stack has its own audio channel strip, with a pan control; a
+    /// folder stack's strip has only level controls (measured on Logic 13). Menu
+    /// state was not a usable signal: it depended on the selection route.
     private func getStackKind(params: [String: String]) async -> ChannelResult {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
         }
-        guard let header = AXLogicProElements.findTrackHeader(at: index),
-              AXValueExtractors.isStackHeader(header) else {
+        let headers = AXLogicProElements.allTrackHeaders()
+        guard headers.indices.contains(index), AXValueExtractors.isStackHeader(headers[index]) else {
             return .error("Track \(index) is not a track stack")
         }
-        guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front to read the stack type")
+        guard let (_, strips) = Self.alignedMixerStrips(headers) else {
+            return .error("Show the Mixer in the main window (press X in Logic) so the stack type can be read")
         }
-        // Logic disables each command when no stack of that kind exists.
-        func enabled(_ title: String) -> Bool {
-            AXLogicProElements.menuItem(path: ["Edit", "Select Tracks", title])
-                .flatMap { AXHelpers.getAttribute($0, kAXEnabledAttribute) } ?? false
-        }
-        let kinds = [("Folder Stack", "folder"), ("Summing Stack", "summing")]
-        let available = kinds.filter { enabled($0.0) }
-        if available.count == 1 {
-            return .success("{\"index\":\(index),\"kind\":\"\(available[0].1)\"}")
-        }
-        for (menuTitle, kind) in available {
-            if let failure = await pressMenu(["Edit", "Select Tracks", menuTitle]) {
-                return .error(failure)
-            }
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return .error("Cancelled") }
-            if Self.selectedRows().contains(index) {
-                return .success("{\"index\":\(index),\"kind\":\"\(kind)\"}")
-            }
-        }
-        return .error("Cannot tell whether track \(index) is a folder or summing stack")
+        let hasPan = AXHelpers.getChildren(strips[index]).contains { AXHelpers.getDescription($0) == AXLogicProElements.StripControl.pan }
+        return .success("{\"index\":\(index),\"kind\":\"\(hasPan ? "summing" : "folder")\"}")
     }
 
     /// Close every open stack, so each stack's tracks show up as a gap in
