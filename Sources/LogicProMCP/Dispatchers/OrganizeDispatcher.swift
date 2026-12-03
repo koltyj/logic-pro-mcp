@@ -201,7 +201,7 @@ struct OrganizeDispatcher {
         func summary() -> String {
             var lines = [dryRun ? "Plan (dry run, nothing changed):" : "Organized \(tracks.count) tracks:"]
             for track in tracks {
-                let group = plan.categories[track.id]?.rawValue ?? "other"
+                let group = plan.categories[track.id]?.rawValue ?? "output, left alone"
                 let newName = plan.renames.first { $0.index == track.id }.map { " -> \($0.name)" } ?? ""
                 lines.append("  \(track.id) \(track.name)\(newName) [\(group)]")
             }

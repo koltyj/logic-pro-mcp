@@ -65,17 +65,31 @@ enum SessionOrganizer {
         }
     }
 
+    /// Song-section names ("Hook 1", "Verse 2") usually label vocal takes, but
+    /// only count when no instrument word matched, so "Verse Pad" stays a synth.
+    static let sectionWords = ["hook", "verse", "chorus", "bridge", "prechorus", "intro", "outro", "backing", "dbl", "double"]
+
     static func category(name: String, type: TrackType) -> Category {
         let words = name.lowercased()
             .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             .map(String.init)
-        for category in Category.allCases {
-            let hit = category.keywords.contains { keyword in
+        func matches(_ keywords: [String]) -> Bool {
+            keywords.contains { keyword in
                 words.contains { keyword.count >= 3 ? $0.hasPrefix(keyword) : $0 == keyword }
             }
-            if hit { return category }
         }
+        if let category = Category.allCases.first(where: { matches($0.keywords) }) {
+            return category
+        }
+        if matches(sectionWords) { return .vocals }
         return type == .drummer ? .drums : .other
+    }
+
+    /// The output and master tracks belong to no instrument group.
+    static func isOutput(_ track: TrackState) -> Bool {
+        if track.type == .master { return true }
+        let name = track.name.trimmingCharacters(in: .whitespaces).lowercased()
+        return name == "stereo out" || name == "master" || name.hasPrefix("output ")
     }
 
     /// Strip bounce/export clutter from a track name: audio extensions,
@@ -131,7 +145,7 @@ enum SessionOrganizer {
         var finalNames: [Int: String] = [:]
         var renames: [Rename] = []
         var categories: [Int: Category] = [:]
-        for track in tracks {
+        for track in tracks where !isOutput(track) {
             let cleaned = rename ? cleanName(track.name) : track.name
             let newName = nameOverrides[track.id] ?? (cleaned.isEmpty ? track.name : cleaned)
             finalNames[track.id] = newName
@@ -205,6 +219,14 @@ enum SessionOrganizer {
         let split = before.indices.first { before[$0].name != after[$0].name } ?? before.count
         guard after[(split + 1)...].map(\.name) == before[split...].map(\.name) else { return nil }
         return after[split].index
+    }
+
+    /// True when the Mixer's first strips are the tracks' strips in track order.
+    /// The Mixer adds output and master strips after them, and in some views
+    /// puts other strips in between, which would make a strip index name a
+    /// different track.
+    static func mixerMatchesTracks(stripNames: [String], trackNames: [String]) -> Bool {
+        !trackNames.isEmpty && stripNames == trackNames
     }
 
     /// Track indices for a stack rebuild: flatten the stack at `stackIndex`

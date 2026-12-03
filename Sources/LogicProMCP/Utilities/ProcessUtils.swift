@@ -51,4 +51,28 @@ enum ProcessUtils {
     static func activateLogicPro() -> Bool {
         logicProApp()?.activate() ?? false
     }
+
+    /// Bring Logic Pro to the front and wait for it to get there. Logic discards
+    /// posted keystrokes and greys out Track menu commands while it is in the
+    /// background, so this is a precondition for both, not an optimisation.
+    static func ensureLogicFrontmost() async -> Bool {
+        // Never report success once cancelled, or the caller would act on a
+        // request the client no longer wants.
+        if Task.isCancelled { return false }
+        if isLogicProFrontmost { return true }
+        guard activateLogicPro() else {
+            Log.error("activateLogicPro() failed", subsystem: "process")
+            return false
+        }
+        for _ in 0..<20 {
+            do {
+                try await Task.sleep(for: .milliseconds(25))
+            } catch {
+                return false
+            }
+            if isLogicProFrontmost { return true }
+        }
+        Log.warn("Logic Pro did not become frontmost within 500ms", subsystem: "process")
+        return false
+    }
 }

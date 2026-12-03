@@ -241,6 +241,18 @@ actor AccessibilityChannel: Channel {
             return "Track at index \(missing) not found (\(headers.count) tracks)"
         }
         let wanted = Set(indices)
+        // Logic 13 ignores selection written to the track list but takes it from
+        // the Mixer. Use the Mixer only when its strips line up with the tracks
+        // row for row, so a strip index always names the same track.
+        if let mixer = AXLogicProElements.getMixerArea() {
+            let strips = AXHelpers.getChildren(mixer)
+            let headerNames = headers.map { AXValueExtractors.extractTrackState(from: $0, index: 0).name }
+            let stripNames = strips.prefix(headers.count).map { AXHelpers.getDescription($0) ?? "" }
+            if SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: headerNames) {
+                AXHelpers.setAttribute(mixer, kAXSelectedChildrenAttribute, indices.map { strips[$0] } as CFArray)
+                if await selectionSettles(headers, wanted) { return nil }
+            }
+        }
         AXHelpers.setAttribute(rail, kAXSelectedChildrenAttribute, indices.map { headers[$0] } as CFArray)
         if await selectionSettles(headers, wanted) { return nil }
         for (row, header) in headers.enumerated() {
@@ -248,7 +260,7 @@ actor AccessibilityChannel: Channel {
         }
         if await selectionSettles(headers, wanted) { return nil }
         return "Logic did not accept the track selection \(indices), so nothing was changed. "
-            + "Some Logic versions ignore track selection made through Accessibility: select the "
+            + "Show the Mixer in the main window (press X in Logic) and try again, or select the "
             + "tracks in Logic yourself and repeat the call with use_selection: true."
     }
 
@@ -287,8 +299,12 @@ actor AccessibilityChannel: Channel {
         return rows.isEmpty ? .failure(AXFailure("No tracks are selected in Logic")) : .success(rows)
     }
 
-    private func pressMenu(_ path: [String]) -> String? {
+    /// Logic greys out Track menu commands while it is in the background.
+    private func pressMenu(_ path: [String]) async -> String? {
         let label = path.joined(separator: " > ")
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return "Could not bring Logic Pro to the front; it disables \(label) in the background"
+        }
         guard let item = AXLogicProElements.menuItem(path: path) else {
             return "Cannot find the menu item \(label)"
         }
@@ -357,7 +373,7 @@ actor AccessibilityChannel: Channel {
         case .success(let resolved): rows = resolved
         case .failure(let failure): return .error(failure.message)
         }
-        if let failure = pressMenu(["Track", "Assign Track Color…"]) {
+        if let failure = await pressMenu(["Track", "Assign Track Color…"]) {
             return .error(failure)
         }
         let swatchLabel = "Color \(color)"
@@ -379,7 +395,7 @@ actor AccessibilityChannel: Channel {
         case .failure(let failure): return .error(failure.message)
         }
         let stacksBefore = Self.stackRows()
-        if let failure = pressMenu(["Track", "Create Track Stack…"]) {
+        if let failure = await pressMenu(["Track", "Create Track Stack…"]) {
             return .error(failure)
         }
         guard let kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel),
@@ -449,7 +465,7 @@ actor AccessibilityChannel: Channel {
             return .error(failure)
         }
         let stacksBefore = Self.stackCount()
-        if let failure = pressMenu(["Track", "Flatten Stack"]) {
+        if let failure = await pressMenu(["Track", "Flatten Stack"]) {
             return .error(failure)
         }
         guard await waitForStackCount({ $0 < stacksBefore }) else {

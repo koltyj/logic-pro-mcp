@@ -24,6 +24,24 @@ final class SessionOrganizerTests: XCTestCase {
                        "prefix match is documented behavior; override with categories")
     }
 
+    func testSectionNamesAreVocalsUnlessAnInstrumentIsNamed() {
+        // Track names from a real vocal template, read from Logic 13.
+        for name in ["Hook 1", "Verse Xtra", "Backings 3", "Chorus Dbl"] {
+            XCTAssertEqual(SessionOrganizer.category(name: name, type: .audio), .vocals, name)
+        }
+        XCTAssertEqual(SessionOrganizer.category(name: "Verse Pad", type: .audio), .synths)
+        XCTAssertEqual(SessionOrganizer.category(name: "Hook Piano", type: .audio), .keys)
+    }
+
+    func testOutputTracksAreLeftAlone() {
+        var master = track(2, "Out")
+        master = TrackState(id: 2, name: "Out", type: .master)
+        let plan = SessionOrganizer.plan(tracks: [track(0, "Kick"), track(1, "Stereo Out"), master])
+        XCTAssertEqual(plan.colors.flatMap(\.indices), [0])
+        XCTAssertNil(plan.categories[1])
+        XCTAssertNil(plan.categories[2])
+    }
+
     func testShortKeywordsOnlyMatchWholeWords() {
         XCTAssertEqual(SessionOrganizer.category(name: "Ohio Pad", type: .audio), .synths)
         XCTAssertEqual(SessionOrganizer.category(name: "Epic Riser", type: .audio), .fx)
@@ -129,6 +147,15 @@ final class SessionOrganizerTests: XCTestCase {
         for pair in stride(from: 0, to: events.count, by: 2) {
             XCTAssertEqual(events[pair].dropFirst(6), events[pair + 1].dropFirst(4), "work overlapped: \(events)")
         }
+    }
+
+    func testMixerIsOnlyUsedForSelectionWhenItLinesUpWithTheTracks() {
+        // Strip order read from a Logic 13 project with the Mixer in Tracks view.
+        let tracks = ["Beat", "Hook 1", "Reverb"]
+        XCTAssertTrue(SessionOrganizer.mixerMatchesTracks(stripNames: tracks, trackNames: tracks))
+        XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: ["Beat", "Preview", "Hook 1"], trackNames: tracks))
+        XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: ["Beat", "Hook 1"], trackNames: tracks))
+        XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: [], trackNames: []))
     }
 
     func testStackMembershipFromIndent() {
