@@ -168,6 +168,7 @@ final class SessionOrganizerTests: XCTestCase {
         let second = Task {
             await gate.run(cancelled: "cancelled") { await log.add("second ran"); return "second" }
         }
+        while await gate.waitingCount == 0 { await Task.yield() }
         second.cancel()
         releaseFirst.finish()
         let firstResult = await first.value
