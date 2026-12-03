@@ -493,8 +493,10 @@ actor AccessibilityChannel: Channel {
         return encodeResult(StackResult(stackIndex: stackIndex, kind: kindLabel, tracks: rows, name: params["name"]))
     }
 
-    /// Logic enables "Convert Folder Stack to Summing Stack" only while a folder
-    /// stack is selected, which is the one place it tells the two kinds apart.
+    /// Edit > Select Tracks > Folder Stack selects exactly the folder stacks, and
+    /// Summing Stack the summing ones (measured on Logic 13). The Track menu's
+    /// Convert command is not a usable signal: it stayed disabled with a folder
+    /// stack selected through the Mixer.
     private func getStackKind(params: [String: String]) async -> ChannelResult {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
@@ -503,26 +505,16 @@ actor AccessibilityChannel: Channel {
               AXValueExtractors.isStackHeader(header) else {
             return .error("Track \(index) is not a track stack")
         }
-        if let failure = await selectTracks([index]) {
-            return .error(failure)
+        for (menuTitle, kind) in [("Folder Stack", "folder"), ("Summing Stack", "summing")] {
+            if let failure = await pressMenu(["Edit", "Select Tracks", menuTitle]) {
+                return .error(failure)
+            }
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return .error("Cancelled") }
+            if Self.selectedRows().contains(index) {
+                return .success("{\"index\":\(index),\"kind\":\"\(kind)\"}")
+            }
         }
-        // Logic greys out stack commands in the background, which would read as "summing".
-        guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front to read the stack type")
-        }
-        // AppKit refreshes a menu item's enabled state only when its menu opens,
-        // so open the Track menu before reading and close it after.
-        guard let trackMenu = AXLogicProElements.menuItem(path: ["Track"]),
-              AXHelpers.performAction(trackMenu, kAXPressAction) else {
-            return .error("Cannot open the Track menu to tell whether track \(index) is a folder or summing stack")
-        }
-        defer { AXHelpers.performAction(trackMenu, kAXCancelAction) }
-        do { try await Task.sleep(for: .milliseconds(100)) } catch { return .error("Cancelled") }
-        guard let convert = AXLogicProElements.menuItem(path: ["Track", "Convert Folder Stack to Summing Stack"]),
-              let enabled: Bool = AXHelpers.getAttribute(convert, kAXEnabledAttribute) else {
-            return .error("Cannot read whether track \(index) is a folder or summing stack")
-        }
-        return .success("{\"index\":\(index),\"kind\":\"\(enabled ? "folder" : "summing")\"}")
+        return .error("Cannot tell whether track \(index) is a folder or summing stack")
     }
 
     /// Close every open stack, so each stack's tracks show up as a gap in
