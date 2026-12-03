@@ -235,6 +235,28 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertEqual(colors, [nil, nil, nil], "Logic colored one of them, and the name can't say which")
     }
 
+    func testSavedColorIsDroppedWhenANameBecomesShared() async {
+        // The sequence from review: color a unique Kick, add a second Kick, rename the second.
+        let cache = StateCache()
+        await cache.updateTracks([track(0, "Kick")])
+        await cache.recordAssignedColor(4, forTrackNamed: "Kick")
+        await cache.updateTracks([track(0, "Kick"), track(1, "Kick")])
+        await cache.renameAssignedColor(from: "Kick", to: "Kick 2")
+        await cache.updateTracks([track(0, "Kick"), track(1, "Kick 2")])
+        let colors = await cache.getTracks().map(\.color)
+        XCTAssertEqual(colors, [nil, nil], "neither track can be shown with color 4")
+    }
+
+    func testRenameOntoATakenNameDropsTheColor() async {
+        let cache = StateCache()
+        await cache.updateTracks([track(0, "Kick"), track(1, "Snare")])
+        await cache.recordAssignedColor(4, forTrackNamed: "Kick")
+        await cache.renameAssignedColor(from: "Kick", to: "Snare")
+        await cache.updateTracks([track(0, "Snare"), track(1, "Snare")])
+        let colors = await cache.getTracks().map(\.color)
+        XCTAssertEqual(colors, [nil, nil])
+    }
+
     func testCacheKeepsAssignedColorsAcrossPollsAndRenames() async {
         let cache = StateCache()
         await cache.updateTracks([track(0, "Kick")])
