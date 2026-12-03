@@ -7,14 +7,21 @@ struct TrackDispatcher {
         description: """
             Track actions in Logic Pro. \
             Commands: select, create_audio, create_instrument, create_drummer, \
-            create_external_midi, delete, duplicate, rename, mute, solo, arm, set_color. \
+            create_external_midi, delete, duplicate, rename, mute, solo, arm, \
+            set_color, create_stack, flatten_stack, stack_add, stack_remove. \
             Params by command: \
             select -> { index: Int } or { name: String }; \
             rename -> { index: Int, name: String }; \
             mute/solo/arm -> { index: Int, enabled: Bool }; \
-            set_color -> { index: Int, color: Int } (Logic color index 0-24); \
+            set_color -> { indices: [Int], color: Int } (Logic palette swatch "Color N"); \
+            create_stack -> { indices: [Int], kind: "folder"|"summing", name?: String }; \
+            flatten_stack -> { index: Int } (the stack's main track); \
+            stack_add / stack_remove -> { stack: Int, indices: [Int] } (folder stacks); \
+            set_color and create_stack accept { use_selection: true } instead of indices \
+            to act on the tracks already selected in Logic; \
             create_* -> {} (creates at current position); \
-            delete/duplicate -> { index: Int }
+            delete/duplicate -> { index: Int }. \
+            To clean up a whole session in one call, use logic_organize.
             """,
         inputSchema: .object([
             "type": .string("object"),
@@ -106,10 +113,14 @@ struct TrackDispatcher {
         case "rename":
             let index = params["index"]?.intValue ?? 0
             let name = params["name"]?.stringValue ?? ""
+            let oldName = await cache.getTrack(at: index)?.name
             let result = await router.route(
                 operation: "track.rename",
                 params: ["index": String(index), "name": name]
             )
+            if result.isSuccess, let oldName {
+                await cache.renameAssignedColor(from: oldName, to: name)
+            }
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "mute":
@@ -140,19 +151,179 @@ struct TrackDispatcher {
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "set_color":
-            let index = params["index"]?.intValue ?? 0
-            let color = params["color"]?.intValue ?? 0
+            let color: Int
+            switch InputValidation.int(params, keys: ["color"], range: colorRange, label: "color") {
+            case .success(let parsed): color = parsed
+            case .failure(let message): return error(message)
+            }
+            let targets: [String: String]
+            switch targetParams(params) {
+            case .success(let parsed): targets = parsed
+            case .failure(let message): return error(message)
+            }
             let result = await router.route(
                 operation: "track.set_color",
-                params: ["index": String(index), "color": String(color)]
+                params: targets.merging(["color": String(color)]) { $1 }
             )
+            if result.isSuccess, let indices = targets["indices"] {
+                await recordColor(color, indices: indices, router: router, cache: cache)
+            }
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
+        case "create_stack":
+            let kind = params["kind"]?.stringValue ?? "folder"
+            guard ["folder", "summing"].contains(kind) else {
+                return error("kind must be 'folder' or 'summing'")
+            }
+            var routed: [String: String]
+            switch targetParams(params) {
+            case .success(let parsed): routed = parsed
+            case .failure(let message): return error(message)
+            }
+            routed["kind"] = kind
+            if params["name"] != nil {
+                switch InputValidation.string(params, keys: ["name"], maxLength: 255, label: "name") {
+                case .success(let name): routed["name"] = name
+                case .failure(let message): return error(message)
+                }
+            }
+            let result = await router.route(operation: "track.create_stack", params: routed)
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
+        case "flatten_stack":
+            let index: Int
+            switch InputValidation.int(params, keys: ["index", "stack"], range: 0...999_999, label: "index") {
+            case .success(let parsed): index = parsed
+            case .failure(let message): return error(message)
+            }
+            let result = await router.route(operation: "track.flatten_stack", params: ["index": String(index)])
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
+        case "stack_add", "stack_remove":
+            let stack: Int
+            let indices: [Int]
+            switch InputValidation.int(params, keys: ["stack"], range: 0...999_999, label: "stack") {
+            case .success(let parsed): stack = parsed
+            case .failure(let message): return error(message)
+            }
+            switch InputValidation.intList(params, keys: ["indices", "index"], range: 0...999_999, label: "indices") {
+            case .success(let parsed): indices = parsed
+            case .failure(let message): return error(message)
+            }
+            return await changeStackMembers(
+                stack: stack,
+                adding: command == "stack_add" ? indices : [],
+                removing: command == "stack_remove" ? indices : [],
+                router: router,
+                cache: cache
+            )
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, create_external_midi, delete, duplicate, rename, mute, solo, arm, set_color")],
+                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, create_external_midi, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
                 isError: true
             )
         }
+    }
+
+    /// Logic's palette swatches are labelled "Color N". The palette, not this
+    /// range, decides which N exist; an unknown N fails with the swatch named.
+    static let colorRange = 0...99
+
+    /// Validate { indices } / { index } / { use_selection: true } into channel params.
+    static func targetParams(_ params: [String: Value]) -> Validation<[String: String]> {
+        if params["indices"] != nil || params["index"] != nil {
+            switch InputValidation.intList(params, keys: ["indices", "index"], range: 0...999_999, label: "indices") {
+            case .success(let indices): return .success(["indices": indices.map(String.init).joined(separator: ",")])
+            case .failure(let message): return .failure(message)
+            }
+        }
+        if params["use_selection"]?.boolValue == true {
+            return .success(["use_selection": "true"])
+        }
+        return .failure("indices is required (or use_selection: true)")
+    }
+
+    static func recordColor(_ color: Int, indices: String, router: ChannelRouter, cache: StateCache) async {
+        let rows = indices.split(separator: ",").compactMap { Int($0) }
+        let known = await cache.getTracks().count
+        if rows.contains(where: { $0 >= known }) {
+            await refreshTracks(router: router, cache: cache)
+        }
+        for index in rows {
+            if let name = await cache.getTrack(at: index)?.name {
+                await cache.recordAssignedColor(color, forTrackNamed: name)
+            }
+        }
+    }
+
+    /// Re-read the track list from Logic into the cache.
+    @discardableResult
+    static func refreshTracks(router: ChannelRouter, cache: StateCache) async -> Validation<[TrackState]> {
+        let result = await router.route(operation: "track.get_tracks")
+        guard result.isSuccess else { return .failure(result.message) }
+        guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(result.message.utf8)) else {
+            return .failure("Could not read the track list")
+        }
+        await cache.updateTracks(tracks)
+        return .success(await cache.getTracks())
+    }
+
+    /// Logic has no command that moves a track into or out of a stack, so this
+    /// flattens the folder stack and stacks the new member set again. Summing
+    /// stacks are refused: flattening one deletes its channel strip and plugins.
+    private static func changeStackMembers(
+        stack: Int,
+        adding: [Int],
+        removing: [Int],
+        router: ChannelRouter,
+        cache: StateCache
+    ) async -> CallTool.Result {
+        let tracks: [TrackState]
+        switch await refreshTracks(router: router, cache: cache) {
+        case .success(let fresh): tracks = fresh
+        case .failure(let message): return error(message)
+        }
+        guard tracks.indices.contains(stack), tracks[stack].isStack else {
+            return error("Track \(stack) is not a track stack")
+        }
+        if let bad = (adding + removing).first(where: { !tracks.indices.contains($0) || $0 == stack }) {
+            return error("Track \(bad) cannot be moved in or out of stack \(stack)")
+        }
+        let members = tracks.filter { $0.stackIndex == stack }.map(\.id)
+        guard !members.isEmpty else {
+            return error("Stack \(stack) shows no subtracks. Open the stack in Logic so its tracks are visible, then retry.")
+        }
+        if let outsider = removing.first(where: { !members.contains($0) }) {
+            return error("Track \(outsider) is not in stack \(stack)")
+        }
+        if let nested = adding.first(where: { tracks[$0].isStack || tracks[$0].stackIndex != nil }) {
+            return error("Track \(nested) is already in a stack or is a stack itself")
+        }
+        let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(stack)])
+        guard kind.isSuccess else { return error(kind.message) }
+        guard kind.message.contains("\"folder\"") else {
+            return error("Stack \(stack) is a summing stack. Rebuilding it would delete its channel strip and plugins, so add or remove its tracks in Logic by dragging.")
+        }
+        guard let newIndices = SessionOrganizer.rebuildIndices(
+            stackIndex: stack, members: members, adding: adding, removing: removing
+        ) else {
+            return error("That would leave stack \(stack) empty. Use flatten_stack to remove the stack.")
+        }
+        let flattened = await router.route(operation: "track.flatten_stack", params: ["index": String(stack)])
+        guard flattened.isSuccess else { return error(flattened.message) }
+        let created = await router.route(operation: "track.create_stack", params: [
+            "indices": newIndices.map(String.init).joined(separator: ","),
+            "kind": "folder",
+            "name": tracks[stack].name,
+        ])
+        guard created.isSuccess else {
+            return error("Flattened stack \(stack) but could not rebuild it (\(created.message)). Its tracks are now loose, in their original order.")
+        }
+        return CallTool.Result(content: [.text(created.message)], isError: false)
+    }
+
+    private static func error(_ message: String) -> CallTool.Result {
+        CallTool.Result(content: [.text(message)], isError: true)
     }
 }

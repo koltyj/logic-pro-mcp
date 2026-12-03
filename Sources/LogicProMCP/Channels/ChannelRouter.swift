@@ -42,6 +42,9 @@ actor ChannelRouter {
         "track.set_arm":              [.accessibility, .cgEvent],
         "track.duplicate":            [.cgEvent],
         "track.set_color":            [.accessibility],
+        "track.create_stack":         [.accessibility],
+        "track.flatten_stack":        [.accessibility],
+        "track.get_stack_kind":       [.accessibility],
 
         // Mixer — OSC primary for continuous, AX fallback
         "mixer.get_state":            [.accessibility],

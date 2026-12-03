@@ -108,7 +108,7 @@ enum AXValueExtractors {
             isSelected: selected,
             volume: 0.0,
             pan: 0.0,
-            color: extractTrackColor(from: header)
+            isStack: isStackHeader(header)
         )
     }
 
@@ -284,12 +284,16 @@ enum AXValueExtractors {
         return .unknown
     }
 
-    private static func extractTrackColor(from header: AXUIElement) -> String? {
-        // Logic Pro may expose color via a custom attribute or the element's description
-        let desc = AXHelpers.getDescription(header) ?? ""
-        if desc.lowercased().contains("color") {
-            return desc
-        }
-        return nil
+    /// A track stack's main track carries the stack's disclosure arrow.
+    static func isStackHeader(_ header: AXUIElement) -> Bool {
+        AXHelpers.findChild(of: header, role: kAXDisclosureTriangleRole) != nil
+    }
+
+    /// Screen x of a header's name field. Subtracks sit indented under their stack.
+    static func nameFieldX(_ header: AXUIElement) -> Double? {
+        guard let field = AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 3),
+              let value: AXValue = AXHelpers.getAttribute(field, kAXPositionAttribute) else { return nil }
+        var point = CGPoint.zero
+        return AXValueGetValue(value, .cgPoint, &point) ? Double(point.x) : nil
     }
 }

@@ -10,6 +10,9 @@ actor StateCache {
     private(set) var markers: [MarkerState] = []
     private(set) var project = ProjectInfo()
     private(set) var automationMode = AutomationMode.off
+    /// Colors this server assigned, by track name. Logic does not expose track
+    /// color to Accessibility, so this is the only color source for track reads.
+    private(set) var assignedColors: [String: Int] = [:]
 
     /// Timestamp of last tool call — drives adaptive poll intervals.
     private(set) var lastToolAccess: Date = .distantPast
@@ -41,7 +44,26 @@ actor StateCache {
     }
 
     func updateTracks(_ newTracks: [TrackState]) {
-        tracks = newTracks
+        tracks = newTracks.map { track in
+            var track = track
+            track.color = track.color ?? assignedColors[track.name]
+            return track
+        }
+    }
+
+    func recordAssignedColor(_ color: Int, forTrackNamed name: String) {
+        assignedColors[name] = color
+        tracks = tracks.map { track in
+            var track = track
+            if track.name == name { track.color = color }
+            return track
+        }
+    }
+
+    /// Carry a recorded color over to a track's new name.
+    func renameAssignedColor(from oldName: String, to newName: String) {
+        guard oldName != newName, let color = assignedColors.removeValue(forKey: oldName) else { return }
+        assignedColors[newName] = color
     }
 
     func updateTrack(at index: Int, mutator: (inout TrackState) -> Void) {

@@ -53,7 +53,7 @@ actor AccessibilityChannel: Channel {
 
         // MARK: - Track mutations
         case "track.select":
-            return selectTrack(params: params)
+            return await selectTrack(params: params)
         case "track.set_mute":
             return setTrackToggle(params: params, button: "Mute")
         case "track.set_solo":
@@ -63,7 +63,13 @@ actor AccessibilityChannel: Channel {
         case "track.rename":
             return renameTrack(params: params)
         case "track.set_color":
-            return .error("Track color setting not supported via AX")
+            return await setTrackColor(params: params)
+        case "track.create_stack":
+            return await createTrackStack(params: params)
+        case "track.flatten_stack":
+            return await flattenTrackStack(params: params)
+        case "track.get_stack_kind":
+            return await getStackKind(params: params)
 
         // MARK: - Mixer reads
         case "mixer.get_state":
@@ -187,10 +193,15 @@ actor AccessibilityChannel: Channel {
         if headers.isEmpty {
             return .error("No track headers found — is a project open?")
         }
-        var tracks: [TrackState] = []
-        for (index, header) in headers.enumerated() {
-            let track = AXValueExtractors.extractTrackState(from: header, index: index)
-            tracks.append(track)
+        var tracks = headers.enumerated().map { index, header in
+            AXValueExtractors.extractTrackState(from: header, index: index)
+        }
+        let membership = SessionOrganizer.stackMembership(
+            indents: headers.map(AXValueExtractors.nameFieldX),
+            isStack: tracks.map(\.isStack)
+        )
+        for row in tracks.indices {
+            tracks[row].stackIndex = membership[row]
         }
         return encodeResult(tracks)
     }
@@ -206,17 +217,230 @@ actor AccessibilityChannel: Channel {
         return .error("No track is currently selected")
     }
 
-    private func selectTrack(params: [String: String]) -> ChannelResult {
+    private func selectTrack(params: [String: String]) async -> ChannelResult {
+        guard let indexStr = params["index"], let index = Int(indexStr) else {
+            return .error("Missing or invalid 'index' parameter")
+        }
+        if let failure = await selectTracks([index]) {
+            return .error(failure)
+        }
+        return .success("{\"selected\":\(index)}")
+    }
+
+    // MARK: - Selection, color, stacks
+
+    /// Select exactly `indices` and read the selection back. Returns nil on
+    /// success, otherwise why Logic did not take it. Color and stack commands
+    /// act on the selection, so they must never run on an unconfirmed one.
+    private func selectTracks(_ indices: [Int]) async -> String? {
+        guard let rail = AXLogicProElements.getTrackHeaders() else {
+            return "Cannot locate the track list. Is a project open?"
+        }
+        let headers = AXHelpers.getChildren(rail)
+        if let missing = indices.first(where: { !headers.indices.contains($0) }) {
+            return "Track at index \(missing) not found (\(headers.count) tracks)"
+        }
+        let wanted = Set(indices)
+        AXHelpers.setAttribute(rail, kAXSelectedChildrenAttribute, indices.map { headers[$0] } as CFArray)
+        if await selectionSettles(headers, wanted) { return nil }
+        for (row, header) in headers.enumerated() {
+            AXHelpers.setAttribute(header, kAXSelectedAttribute, NSNumber(value: wanted.contains(row)))
+        }
+        if await selectionSettles(headers, wanted) { return nil }
+        return "Logic did not accept the track selection \(indices), so nothing was changed. "
+            + "Some Logic versions ignore track selection made through Accessibility: select the "
+            + "tracks in Logic yourself and repeat the call with use_selection: true."
+    }
+
+    private func selectionSettles(_ headers: [AXUIElement], _ wanted: Set<Int>) async -> Bool {
+        for _ in 0..<8 {
+            let matches = headers.indices.allSatisfy {
+                (AXValueExtractors.extractSelectedState(headers[$0]) ?? false) == wanted.contains($0)
+            }
+            if matches { return true }
+            do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
+        }
+        return false
+    }
+
+    private static func selectedRows() -> [Int] {
+        let headers = AXLogicProElements.allTrackHeaders()
+        return headers.indices.filter { AXValueExtractors.extractSelectedState(headers[$0]) ?? false }
+    }
+
+    private static func indexList(_ raw: String?) -> [Int]? {
+        let parsed = raw?.split(separator: ",").compactMap { Int($0) } ?? []
+        return parsed.isEmpty ? nil : parsed
+    }
+
+    /// Select the tracks named by `indices`, or confirm the user's own
+    /// selection when `use_selection` is set. Returns the rows acted on.
+    private func resolveTargets(_ params: [String: String]) async -> Result<[Int], AXFailure> {
+        if let indices = Self.indexList(params["indices"]) {
+            if let failure = await selectTracks(indices) { return .failure(AXFailure(failure)) }
+            return .success(indices)
+        }
+        guard params["use_selection"] == "true" else {
+            return .failure(AXFailure("Missing 'indices' (or use_selection: true)"))
+        }
+        let rows = Self.selectedRows()
+        return rows.isEmpty ? .failure(AXFailure("No tracks are selected in Logic")) : .success(rows)
+    }
+
+    private func pressMenu(_ path: [String]) -> String? {
+        let label = path.joined(separator: " > ")
+        guard let item = AXLogicProElements.menuItem(path: path) else {
+            return "Cannot find the menu item \(label)"
+        }
+        if let enabled: Bool = AXHelpers.getAttribute(item, kAXEnabledAttribute), !enabled {
+            return "\(label) is disabled in Logic right now"
+        }
+        guard AXHelpers.performAction(item, kAXPressAction) else {
+            return "Failed to press \(label)"
+        }
+        return nil
+    }
+
+    /// Wait for a control in a dialog, sheet or palette Logic just opened.
+    /// Searches sheets on the main window and every other window, never the
+    /// main window's whole tree, which is large and holds unrelated matches.
+    private func waitForDialogControl(role: String?, label: String) async -> AXUIElement? {
+        for _ in 0..<20 {
+            guard let app = AXLogicProElements.appRoot() else { return nil }
+            let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
+            let main = AXLogicProElements.mainWindow()
+            let roots = windows.flatMap { window -> [AXUIElement] in
+                guard let main, CFEqual(window, main) else { return [window] }
+                return AXHelpers.getChildren(window).filter { AXHelpers.getRole($0) == kAXSheetRole }
+            }
+            for root in roots {
+                if let hit = AXHelpers.findDescendant(of: root, role: role, title: label, maxDepth: 8)
+                    ?? AXHelpers.findDescendant(of: root, role: role, description: label, maxDepth: 8) {
+                    return hit
+                }
+            }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
+        }
+        return nil
+    }
+
+    /// Close a dialog this channel opened so it does not block Logic.
+    private func cancelDialog() async {
+        if let cancel = await waitForDialogControl(role: kAXButtonRole, label: "Cancel") {
+            AXHelpers.performAction(cancel, kAXPressAction)
+        }
+    }
+
+    private static func stackCount() -> Int {
+        AXLogicProElements.allTrackHeaders().filter(AXValueExtractors.isStackHeader).count
+    }
+
+    private func waitForStackCount(_ isDone: (Int) -> Bool) async -> Bool {
+        for _ in 0..<60 {
+            if isDone(Self.stackCount()) { return true }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return false
+    }
+
+    private func setTrackColor(params: [String: String]) async -> ChannelResult {
+        guard let colorStr = params["color"], let color = Int(colorStr) else {
+            return .error("Missing or invalid 'color' parameter")
+        }
+        let rows: [Int]
+        switch await resolveTargets(params) {
+        case .success(let resolved): rows = resolved
+        case .failure(let failure): return .error(failure.message)
+        }
+        if let failure = pressMenu(["Track", "Assign Track Color…"]) {
+            return .error(failure)
+        }
+        let swatchLabel = "Color \(color)"
+        guard let swatch = await waitForDialogControl(role: nil, label: swatchLabel) else {
+            return .error("Logic's color palette has no swatch labelled '\(swatchLabel)'")
+        }
+        guard AXHelpers.performAction(swatch, kAXPressAction) else {
+            return .error("Failed to press the '\(swatchLabel)' swatch")
+        }
+        // Logic does not expose track color to Accessibility, so the result cannot be read back.
+        return .unverified("{\"tracks\":\(rows),\"color\":\(color),\"verified\":false}")
+    }
+
+    private func createTrackStack(params: [String: String]) async -> ChannelResult {
+        let kindLabel = params["kind"] == "summing" ? "Summing Stack" : "Folder Stack"
+        let rows: [Int]
+        switch await resolveTargets(params) {
+        case .success(let resolved): rows = resolved
+        case .failure(let failure): return .error(failure.message)
+        }
+        let stacksBefore = Self.stackCount()
+        if let failure = pressMenu(["Track", "Create Track Stack…"]) {
+            return .error(failure)
+        }
+        guard let kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel),
+              AXHelpers.performAction(kind, kAXPressAction) else {
+            await cancelDialog()
+            return .error("The Create Track Stack dialog did not offer '\(kindLabel)'")
+        }
+        guard let create = await waitForDialogControl(role: kAXButtonRole, label: "Create"),
+              AXHelpers.performAction(create, kAXPressAction) else {
+            await cancelDialog()
+            return .error("Could not press Create in the Create Track Stack dialog")
+        }
+        guard await waitForStackCount({ $0 > stacksBefore }) else {
+            return .error("Logic did not create the track stack")
+        }
+        let stackIndex = rows.min() ?? 0
+        if let name = params["name"], !name.isEmpty {
+            let renamed = renameTrack(params: ["index": String(stackIndex), "name": name])
+            guard renamed.isSuccess else {
+                return .error("Created the stack at track \(stackIndex) but could not name it: \(renamed.message)")
+            }
+        }
+        return encodeResult(StackResult(stackIndex: stackIndex, kind: kindLabel, tracks: rows, name: params["name"]))
+    }
+
+    /// Logic enables "Convert Folder Stack to Summing Stack" only while a folder
+    /// stack is selected, which is the one place it tells the two kinds apart.
+    private func getStackKind(params: [String: String]) async -> ChannelResult {
+        guard let indexStr = params["index"], let index = Int(indexStr) else {
+            return .error("Missing or invalid 'index' parameter")
+        }
+        guard let header = AXLogicProElements.findTrackHeader(at: index),
+              AXValueExtractors.isStackHeader(header) else {
+            return .error("Track \(index) is not a track stack")
+        }
+        if let failure = await selectTracks([index]) {
+            return .error(failure)
+        }
+        guard let convert = AXLogicProElements.menuItem(path: ["Track", "Convert Folder Stack to Summing Stack"]),
+              let enabled: Bool = AXHelpers.getAttribute(convert, kAXEnabledAttribute) else {
+            return .error("Cannot read whether track \(index) is a folder or summing stack")
+        }
+        return .success("{\"index\":\(index),\"kind\":\"\(enabled ? "folder" : "summing")\"}")
+    }
+
+    private func flattenTrackStack(params: [String: String]) async -> ChannelResult {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
         }
         guard let header = AXLogicProElements.findTrackHeader(at: index) else {
             return .error("Track at index \(index) not found")
         }
-        guard AXHelpers.performAction(header, kAXPressAction) else {
-            return .error("Failed to select track \(index)")
+        guard AXValueExtractors.isStackHeader(header) else {
+            return .error("Track \(index) is not a track stack")
         }
-        return .success("{\"selected\":\(index)}")
+        if let failure = await selectTracks([index]) {
+            return .error(failure)
+        }
+        let stacksBefore = Self.stackCount()
+        if let failure = pressMenu(["Track", "Flatten Stack"]) {
+            return .error(failure)
+        }
+        guard await waitForStackCount({ $0 < stacksBefore }) else {
+            return .error("Logic did not flatten the stack at track \(index)")
+        }
+        return .success("{\"flattened\":\(index)}")
     }
 
     private func setTrackToggle(params: [String: String], button buttonName: String) -> ChannelResult {
@@ -367,6 +591,18 @@ actor AccessibilityChannel: Channel {
             return .error("JSON encoding failed: \(error.localizedDescription)")
         }
     }
+}
+
+private struct StackResult: Encodable {
+    let stackIndex: Int
+    let kind: String
+    let tracks: [Int]
+    let name: String?
+}
+
+private struct AXFailure: Error {
+    let message: String
+    init(_ message: String) { self.message = message }
 }
 
 // MARK: - Errors
