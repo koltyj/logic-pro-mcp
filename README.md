@@ -59,7 +59,8 @@ Notes on how these work:
 | **This server** | Yes | Yes, by category | Folder and summing | Yes |
 | EasyColor | No | Yes, by name or stack | No | No |
 | Logic 13 Assistant | Yes | Yes | Yes | No (Apple Creator Studio only) |
-| General Logic MCP servers | Yes | Some | No | Yes |
+| MongLong0214/logic-pro-mcp | Yes | No | No | Yes |
+| rosasynthesiz/logic-pro-mcp | Yes | Yes | No | Yes |
 
 Checked against each tool's own docs in December 2026.
 
@@ -177,7 +178,7 @@ Once registered, ask your AI assistant naturally:
 
 - *"Clean up this session"* — `logic_organize({})`
 - *"Show me how you'd organize this before you change anything"* — `logic_organize({params: {dry_run: true}})`
-- *"Color the drums like EasyColor and stack them"* — `logic_organize({params: {rename: false}})`
+- *"Color and stack the tracks by group, without renaming"* — `logic_organize({params: {rename: false}})`
 - *"Put the drums in a summing stack"* — `logic_tracks("create_stack", {indices: [...], kind: "summing", name: "Drums"})`
 - *"What tracks do I have?"* — reads `logic://tracks` resource
 - *"Mute track 3"* — `logic_tracks("mute", {index: 3, enabled: true})`

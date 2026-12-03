@@ -156,19 +156,26 @@ final class SessionOrganizerTests: XCTestCase {
     func testSerialGateSkipsWorkCancelledWhileWaiting() async {
         let gate = SerialGate()
         let log = EventLog()
-        let first = Task { await gate.run(cancelled: "cancelled") { try? await Task.sleep(for: .milliseconds(100)); return "first" } }
-        try? await Task.sleep(for: .milliseconds(20))
+        let (release, releaseFirst) = AsyncStream<Void>.makeStream()
+        let first = Task {
+            await gate.run(cancelled: "cancelled") {
+                await log.add("first started")
+                for await _ in release { break }
+                return "first"
+            }
+        }
+        while await log.events.isEmpty { await Task.yield() }
         let second = Task {
             await gate.run(cancelled: "cancelled") { await log.add("second ran"); return "second" }
         }
-        try? await Task.sleep(for: .milliseconds(20))
         second.cancel()
+        releaseFirst.finish()
         let firstResult = await first.value
         let secondResult = await second.value
         XCTAssertEqual(firstResult, "first")
         XCTAssertEqual(secondResult, "cancelled")
         let events = await log.events
-        XCTAssertTrue(events.isEmpty, "a cancelled request must not touch Logic")
+        XCTAssertEqual(events, ["first started"], "a cancelled request must not touch Logic")
         let third = await gate.run(cancelled: "cancelled") { "third" }
         XCTAssertEqual(third, "third", "the gate is released for later requests")
     }
