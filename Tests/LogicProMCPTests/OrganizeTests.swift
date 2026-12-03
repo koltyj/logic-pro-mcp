@@ -309,8 +309,8 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let synths = SessionOrganizer.Category.synths.defaultColor
         let drums = SessionOrganizer.Category.drums.defaultColor
         XCTAssertEqual(tracks.map(\.color), [synths, drums, drums, drums], "Kick was renamed from Kick.wav before it was colored")
-        let lastColor = await channel.calls.last { $0.operation == "track.set_color" }
-        XCTAssertEqual(lastColor?.params["indices"], "1", "the stack row Logic reported, not a guess")
+        let colored = await channel.calls.filter { $0.operation == "track.set_color" }.map { $0.params["indices"] }
+        XCTAssertFalse(colored.contains("1"), "the new stack row is never clicked; Logic gives it its first track's color")
     }
 
     func testOrganizeDryRunChangesNothing() async {
@@ -334,8 +334,8 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertFalse(result.isError == true, text(result))
         let mutations = await channel.calls.map(\.operation).filter { $0 != "track.get_tracks" }
         XCTAssertEqual(mutations, [
-            "track.rename", "track.set_color", "track.set_color", "track.create_stack", "track.set_color",
-        ])
+            "track.rename", "track.set_color", "track.set_color", "track.create_stack",
+        ], "a new stack takes its first track's color, so it is not colored again")
         let create = await channel.calls.first { $0.operation == "track.create_stack" }
         XCTAssertEqual(create?.params, ["indices": "0,1", "kind": "folder", "name": "Drums"])
     }

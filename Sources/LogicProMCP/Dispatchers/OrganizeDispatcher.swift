@@ -167,14 +167,12 @@ struct OrganizeDispatcher {
             )
             guard created.isError != true else { return report.stopped(at: "stack \(step.name)", created) }
             report.done.append("stacked \(step.memberNames) as \(step.name)")
+            // A new stack takes its first track's color, which is already the group color.
             if options.color, let stackIndex = createdStackIndex(created) {
                 await TrackDispatcher.refreshTracks(router: router, cache: cache)
-                let colored = await TrackDispatcher.handle(
-                    command: "set_color",
-                    params: ["indices": .array([.int(stackIndex)]), "color": .int(step.color)],
-                    router: router, cache: cache
-                )
-                guard colored.isError != true else { return report.stopped(at: "color stack \(step.name)", colored) }
+                if let name = await cache.getTrack(at: stackIndex)?.name {
+                    await cache.recordAssignedColor(step.color, forTrackNamed: name)
+                }
             }
         }
         await TrackDispatcher.refreshTracks(router: router, cache: cache)

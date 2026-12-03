@@ -409,7 +409,7 @@ actor AccessibilityChannel: Channel {
             }
             do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
         }
-        return .error("Clicked Color \(color) but Logic recorded no track color change")
+        return .error("Clicked Color \(color) but Logic recorded no change. If the tracks already have that color, nothing needed to change.")
     }
 
     static let paletteColumns = 24
