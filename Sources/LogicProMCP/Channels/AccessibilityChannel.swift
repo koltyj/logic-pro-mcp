@@ -392,7 +392,8 @@ actor AccessibilityChannel: Channel {
         case .success(let resolved): rows = resolved
         case .failure(let failure): return .error(failure.message)
         }
-        if Self.colorPalette() == nil, let failure = await pressMenu(["Track", "Assign Track Color…"]) {
+        let wasOpen = Self.colorPalette() != nil
+        if !wasOpen, let failure = await pressMenu(["Track", "Assign Track Color…"]) {
             // Older Logic versions open the same palette from View > Show Colors.
             guard await pressMenu(["View", "Show Colors"]) == nil else { return .error(failure) }
         }
@@ -405,6 +406,10 @@ actor AccessibilityChannel: Channel {
         }
         guard let palette else {
             return .error("Logic's color palette did not open")
+        }
+        if !wasOpen {
+            // A newly opened palette is still moving into place.
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return .error("Cancelled") }
         }
         let cells = AXHelpers.findAllDescendants(of: palette, maxDepth: 4)
             .filter { AXHelpers.getChildren($0).isEmpty && Self.actions($0).contains(kAXPressAction) }
@@ -428,7 +433,7 @@ actor AccessibilityChannel: Channel {
         guard Self.click(at: center) else {
             return .error("Could not post a mouse click")
         }
-        if await Self.undoBecomes("Undo Change Track Color", tries: 10) {
+        if await Self.undoBecomes("Undo Change Track Color", tries: 40) {
             // Logic does not expose track color to Accessibility; the undo entry is the readback.
             return .unverified("{\"tracks\":\(rows),\"color\":\(color)}")
         }
