@@ -630,12 +630,43 @@ actor AccessibilityChannel: Channel {
         // Logic 13 accepts AXPress on these buttons and ignores it, so a real click follows.
         AXHelpers.performAction(button, kAXPressAction)
         if await Self.waitForToggle(state, toBe: desired) { return reply(true) }
-        guard let frame = AXHelpers.frame(button),
-              Self.click(at: CGPoint(x: frame.midX, y: frame.midY)) else {
+        // Click only when the button is still readable and still wrong, the call wasn't
+        // cancelled, and nothing (a dialog, another app) covers the spot we would click.
+        switch state() {
+        case desired: return reply(true)
+        case nil: return .error("Pressed \(buttonName) on track \(index); its state is now unknown")
+        default: break
+        }
+        guard !Task.isCancelled else {
+            return .error("Cancelled; \(buttonName) on track \(index) is still \(desired ? "off" : "on")")
+        }
+        guard let frame = AXHelpers.frame(button) else {
+            return .error("Cannot locate \(buttonName) on track \(index) to click it")
+        }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        guard Self.isOnTop(button, at: point) else {
+            return .error("Something is covering \(buttonName) on track \(index); close it and try again")
+        }
+        guard Self.click(at: point) else {
             return .error("Could not click \(buttonName) on track \(index)")
         }
         if await Self.waitForToggle(state, toBe: desired) { return reply(true) }
-        return .error("Pressed \(buttonName) on track \(index) but it is still \(desired ? "off" : "on")")
+        return .error("Clicked \(buttonName) on track \(index) but could not confirm it is \(desired ? "on" : "off"); read logic://tracks to check")
+    }
+
+    /// True when the element under `point` is `element` or one of its children.
+    private static func isOnTop(_ element: AXUIElement, at point: CGPoint) -> Bool {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(
+            AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit
+        ) == .success else { return false }
+        var current = hit
+        for _ in 0..<6 {
+            guard let node = current else { return false }
+            if CFEqual(node, element) { return true }
+            current = AXHelpers.getAttribute(node, kAXParentAttribute)
+        }
+        return false
     }
 
     private static func waitForToggle(_ state: () -> Bool?, toBe desired: Bool) async -> Bool {
