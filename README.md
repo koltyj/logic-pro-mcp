@@ -9,6 +9,8 @@ Organize and control Logic Pro from AI assistants. One call renames, colors and 
 
 **9 tools, 7 resources, ~3k context tokens.** Not 100+ individual tools.
 
+Built for anyone who opens a session full of `Audio_14.wav` tracks: mix engineers getting files from artists, producers cleaning up before a bounce, writers tidying a demo. Ask Claude to "clean up this session" and it renames, color-codes and groups the tracks into track stacks in one step.
+
 ## Organize a session in one call
 
 ```
@@ -49,6 +51,17 @@ Notes on how these work:
 - **Show the Mixer.** Logic 13 only accepts track selection from the Mixer, so keep the Mixer open in the main window (press X in Logic). If selection still fails, select the tracks yourself and pass `use_selection: true`.
 - **Logic comes to the front.** Logic greys out its color and stack commands while it's in the background, so these commands bring it forward. Picking a color and opening or closing a stack use a real mouse click, because Logic ignores Accessibility presses on those controls. The pointer goes back where it was.
 - **Close Logic's dialogs first.** Starting the server adds MIDI ports, and Logic answers with a "Number of MIDI ports changed" alert that blocks every command until you close it.
+
+### Compared with other ways to organize Logic
+
+| Tool | Renames | Colors | Creates stacks | Claude can run it |
+|------|---------|--------|----------------|-------------------|
+| **This server** | Yes | Yes, by category | Folder and summing | Yes |
+| EasyColor | No | Yes, by name or stack | No | No |
+| Logic 13 Assistant | Yes | Yes | Yes | No (Apple Creator Studio only) |
+| General Logic MCP servers | Yes | Some | No | Yes |
+
+Checked against each tool's own docs in December 2026.
 
 ## How It Works
 
@@ -163,6 +176,8 @@ LogicProMCP --check-permissions
 Once registered, ask your AI assistant naturally:
 
 - *"Clean up this session"* — `logic_organize({})`
+- *"Show me how you'd organize this before you change anything"* — `logic_organize({params: {dry_run: true}})`
+- *"Color the drums like EasyColor and stack them"* — `logic_organize({params: {rename: false}})`
 - *"Put the drums in a summing stack"* — `logic_tracks("create_stack", {indices: [...], kind: "summing", name: "Drums"})`
 - *"What tracks do I have?"* — reads `logic://tracks` resource
 - *"Mute track 3"* — `logic_tracks("mute", {index: 3, enabled: true})`
