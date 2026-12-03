@@ -244,7 +244,7 @@ public enum LogicProTools {
         description: """
             Check that the Logic Pro server can reach Logic, and get help: health (which control \
             channels work, cache age, whether Logic is running), permissions (macOS Accessibility \
-            and Automation status), refresh_cache (re-read Logic's state on the next poll, within a few seconds), help (full param \
+            and Automation status), refresh_cache (asks the background poller to re-read Logic soon; returns before it does), help (full param \
             docs for one tool). Call health or permissions first when other tools fail. Changes \
             nothing in Logic.
             """,
