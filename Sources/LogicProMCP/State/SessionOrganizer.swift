@@ -224,9 +224,11 @@ enum SessionOrganizer {
     /// True when the Mixer's first strips are the tracks' strips in track order.
     /// The Mixer adds output and master strips after them, and in some views
     /// puts other strips in between, which would make a strip index name a
-    /// different track.
-    static func mixerMatchesTracks(stripNames: [String], trackNames: [String]) -> Bool {
-        !trackNames.isEmpty && stripNames == trackNames
+    /// different track. A stack's strip keeps its old name after the stack is
+    /// renamed (measured on Logic 13), so stack rows may differ.
+    static func mixerMatchesTracks(stripNames: [String], trackNames: [String], stackRows: Set<Int> = []) -> Bool {
+        guard !trackNames.isEmpty, stripNames.count == trackNames.count else { return false }
+        return trackNames.indices.allSatisfy { stackRows.contains($0) || stripNames[$0] == trackNames[$0] }
     }
 
     /// Track indices for a stack rebuild: flatten the stack at `stackIndex`

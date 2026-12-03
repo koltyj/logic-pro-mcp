@@ -254,7 +254,8 @@ actor AccessibilityChannel: Channel {
                 AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
                     .flatMap { AXHelpers.getValue($0) as? String } ?? ""
             }
-            if SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: headerNames) {
+            let stackRows = Set(headers.indices.filter { AXValueExtractors.isStackHeader(headers[$0]) })
+            if SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: headerNames, stackRows: stackRows) {
                 AXHelpers.setAttribute(mixer, kAXSelectedChildrenAttribute, indices.map { strips[$0] } as CFArray)
                 if await selectionSettles(headers, wanted) { return nil }
             }

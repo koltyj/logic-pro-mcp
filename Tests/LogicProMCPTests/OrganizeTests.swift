@@ -156,6 +156,13 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: ["Beat", "Preview", "Hook 1"], trackNames: tracks))
         XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: ["Beat", "Hook 1"], trackNames: tracks))
         XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: [], trackNames: []))
+        // After organize renamed a new stack to "Vocals", its strip still read "Sub 1".
+        let afterStack = ["Beat", "Vocals", "Reverb"]
+        XCTAssertTrue(SessionOrganizer.mixerMatchesTracks(
+            stripNames: ["Beat", "Sub 1", "Reverb"], trackNames: afterStack, stackRows: [1]))
+        XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(
+            stripNames: ["Beat", "Sub 1", "Delay"], trackNames: afterStack, stackRows: [1]),
+            "only stack rows may differ")
     }
 
     func testPaletteNumbersMapToSwatchPositions() {
