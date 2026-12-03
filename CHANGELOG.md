@@ -19,6 +19,8 @@
 - `rename` now uses Track > Rename Track and checks the new name. Logic 13's name field can't be typed into through Accessibility, so the old rename reported success and changed nothing.
 - Track selection goes through the Mixer, which Logic 13 accepts; the track list ignores it.
 - Colors are numbered 1 to 96 by palette position.
+- Each Logic 13 workaround keeps the older route as a fallback for earlier Logic versions: selecting a track by pressing its header, typing straight into the name field, the "Folder Stack" dialog spelling, View > Show Colors, and Accessibility presses before real clicks. These fallbacks were not tested on a Logic version before 13.
+- Logic is brought to the front through Launch Services (`open -b`) instead of AppleScript, so the server also works under hosts that can't send Apple Events.
 - `color` in track state is now a palette number (or `null`) instead of a description string.
 
 ## 0.1.0
