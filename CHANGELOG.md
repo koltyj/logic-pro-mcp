@@ -15,7 +15,10 @@
 
 - Track and organize calls run one at a time, so overlapping calls can't act on each other's selection.
 - Track selection checks that Logic took the selection before any command acts on it, and selects through Accessibility's selected-children list instead of pressing the header.
-- The color, stack and organize commands are covered by tests against a fake Logic. They have not yet been run against a live Logic session.
+- Every color, stack, rename and organize command was run against a real Logic 13 project, as well as tests against a fake Logic.
+- `rename` now uses Track > Rename Track and checks the new name. Logic 13's name field can't be typed into through Accessibility, so the old rename reported success and changed nothing.
+- Track selection goes through the Mixer, which Logic 13 accepts; the track list ignores it.
+- Colors are numbered 1 to 96 by palette position.
 - `color` in track state is now a palette number (or `null`) instead of a description string.
 
 ## 0.1.0

@@ -39,14 +39,16 @@ You can fix anything it gets wrong in the same call: `names: {"3": "Kick In"}`, 
 
 Notes on how these work:
 
-- **Colors are numbered** like the swatches in Logic's color palette ("Color 1", "Color 2"...).
+- **Colors are numbered 1 to 96.** Logic's color palette has 4 rows of 24 swatches. Number 1 is the top-left swatch, and the count goes left to right, top row first. The top row has the brightest colors.
 - **Color readback is limited.** Logic does not report a track's color to Accessibility. `logic://tracks` shows the colors this server set; colors set by hand in Logic show as `null`.
 - **Adding to or removing from a stack** works by ungrouping the folder stack and stacking the new set of tracks again, because Logic has no "move into stack" command.
 - **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them, because ungrouping a summing stack deletes its channel strip and plugins.
 - **One command at a time.** Track and organize calls queue behind each other, so two calls sent at once can't act on each other's selection.
 - **Stack membership** comes from Logic's track numbers. A closed stack hides its tracks, so they show up as the numbers it skips. `stack_add`, `stack_remove` and `logic_organize` close open stacks first.
-- **Tested against recorded Logic data, not a live run yet.** The menu names come from Logic 13's own text files. If a dialog doesn't match on your Logic version, the command fails and says what it couldn't find, without changing anything else.
-- **Selection.** Color and stack commands select tracks first and check that Logic took the selection before acting. If your Logic version ignores that selection, select the tracks yourself and pass `use_selection: true`.
+- **Tested in Logic Pro 13.** Every command here was run against a real Logic 13 project. Other versions may name their menus or dialogs differently. If something doesn't match, the command stops and says what it couldn't find, without changing anything else.
+- **Show the Mixer.** Logic 13 only accepts track selection from the Mixer, so keep the Mixer open in the main window (press X in Logic). If selection still fails, select the tracks yourself and pass `use_selection: true`.
+- **Logic comes to the front.** Logic greys out its color and stack commands while it's in the background, so these commands bring it forward. Picking a color and opening or closing a stack use a real mouse click, because Logic ignores Accessibility presses on those controls. The pointer goes back where it was.
+- **Close Logic's dialogs first.** Starting the server adds MIDI ports, and Logic answers with a "Number of MIDI ports changed" alert that blocks every command until you close it.
 
 ## How It Works
 
