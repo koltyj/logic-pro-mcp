@@ -62,7 +62,7 @@ actor AccessibilityChannel: Channel {
         case "track.set_arm":
             return setTrackToggle(params: params, button: "Record")
         case "track.rename":
-            return renameTrack(params: params)
+            return await renameTrack(params: params)
         case "track.set_color":
             return await setTrackColor(params: params)
         case "track.create_stack":
@@ -483,7 +483,7 @@ actor AccessibilityChannel: Channel {
             return .error("Logic created a track stack but its row could not be found, so it was not named")
         }
         if let name = params["name"], !name.isEmpty {
-            let renamed = renameTrack(params: ["index": String(stackIndex), "name": name])
+            let renamed = await renameTrack(params: ["index": String(stackIndex), "name": name])
             guard renamed.isSuccess else {
                 return .error("Created the stack at track \(stackIndex) but could not name it: \(renamed.message)")
             }
@@ -565,19 +565,44 @@ actor AccessibilityChannel: Channel {
         return .success("{\"track\":\(index),\"toggled\":\"\(buttonName)\"}")
     }
 
-    private func renameTrack(params: [String: String]) -> ChannelResult {
+    /// Logic 13's track name field is read-only to Accessibility, so this uses
+    /// Track > Rename Track, types into the field it opens, and reads the name back.
+    private func renameTrack(params: [String: String]) async -> ChannelResult {
         guard let indexStr = params["index"], let index = Int(indexStr),
-              let name = params["name"] else {
+              let name = params["name"], !name.isEmpty else {
             return .error("Missing 'index' or 'name' parameter")
         }
-        guard let field = AXLogicProElements.findTrackNameField(trackIndex: index) else {
-            return .error("Cannot find name field for track \(index)")
+        if let failure = await selectTracks([index]) {
+            return .error(failure)
         }
-        // Double-click to enter edit mode, then set value
-        AXHelpers.performAction(field, kAXPressAction)
-        AXHelpers.setAttribute(field, kAXValueAttribute, name as CFTypeRef)
+        if let failure = await pressMenu(["Track", "Rename Track"]) {
+            return .error(failure)
+        }
+        var field: AXUIElement?
+        for _ in 0..<20 where field == nil {
+            if let app = AXLogicProElements.appRoot(),
+               let focused: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedUIElementAttribute),
+               AXHelpers.getRole(focused) == kAXTextFieldRole {
+                field = focused
+            } else {
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { return .error("Cancelled") }
+            }
+        }
+        guard let field else {
+            return .error("Track > Rename Track did not open a name field for track \(index)")
+        }
+        guard AXHelpers.setAttribute(field, kAXValueAttribute, name as CFTypeRef) else {
+            return .error("Logic did not accept the new name for track \(index)")
+        }
         AXHelpers.performAction(field, kAXConfirmAction)
-        return .success("{\"track\":\(index),\"name\":\"\(name)\"}")
+        for _ in 0..<20 {
+            if let header = AXLogicProElements.findTrackHeader(at: index),
+               AXValueExtractors.extractTrackState(from: header, index: index).name == name {
+                return encodeResult(["track": String(index), "name": name])
+            }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        }
+        return .error("Renamed track \(index) but Logic does not show the name '\(name)'")
     }
 
     // MARK: - Mixer
