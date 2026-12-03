@@ -2,7 +2,7 @@
   "name": "logic-pro-mcp",
   "display_name": "Logic Pro MCP Server",
   "description": "Organize and control Logic Pro from AI assistants. One call renames, colors and stacks a whole session. 9 dispatcher tools + 7 resources across 5 native macOS channels.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": "Kolton Jacobs",
   "license": "MIT",
   "homepage": "https://github.com/koltyj/logic-pro-mcp",

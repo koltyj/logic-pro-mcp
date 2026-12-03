@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 - 2026-12-03
+
+### Fixed
+
+- The release build. 0.2.0 was tagged but its build failed, so it was never published. 0.2.1 has the same features as 0.2.0.
+
 ## 0.2.0 - 2026-12-03
 
 ### Added
