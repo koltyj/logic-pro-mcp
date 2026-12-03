@@ -43,8 +43,6 @@ actor AccessibilityChannel: Channel {
             return toggleTransportButton(named: "Metronome")
         case "transport.set_tempo":
             return setTempo(params: params)
-        case "transport.set_cycle_range":
-            return setCycleRange(params: params)
 
         // MARK: - Track reads
         case "track.get_tracks":
@@ -56,11 +54,11 @@ actor AccessibilityChannel: Channel {
         case "track.select":
             return await selectTrack(params: params)
         case "track.set_mute":
-            return setTrackToggle(params: params, button: "Mute")
+            return await setTrackToggle(params: params, button: "Mute", stateKey: "muted")
         case "track.set_solo":
-            return setTrackToggle(params: params, button: "Solo")
+            return await setTrackToggle(params: params, button: "Solo", stateKey: "soloed")
         case "track.set_arm":
-            return setTrackToggle(params: params, button: "Record")
+            return await setTrackToggle(params: params, button: "Record", stateKey: "armed")
         case "track.rename":
             return await renameTrack(params: params)
         case "track.set_color":
@@ -179,14 +177,6 @@ actor AccessibilityChannel: Channel {
             }
         }
         return .error("Cannot locate tempo field")
-    }
-
-    private func setCycleRange(params: [String: String]) -> ChannelResult {
-        // Cycle range setting via AX is fragile — requires locating the cycle locators
-        guard let _ = params["start"], let _ = params["end"] else {
-            return .error("Missing 'start' and/or 'end' parameters")
-        }
-        return .error("Cycle range setting not yet fully implemented via AX")
     }
 
     // MARK: - Tracks
@@ -599,9 +589,14 @@ actor AccessibilityChannel: Channel {
         return .success("{\"flattened\":\(index)}")
     }
 
-    private func setTrackToggle(params: [String: String], button buttonName: String) -> ChannelResult {
+    private func setTrackToggle(
+        params: [String: String], button buttonName: String, stateKey: String
+    ) async -> ChannelResult {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
+        }
+        guard let desired = params[stateKey].flatMap(Bool.init) else {
+            return .error("Missing or invalid '\(stateKey)' parameter")
         }
         let finder: (Int) -> AXUIElement? = switch buttonName {
         case "Mute": AXLogicProElements.findTrackMuteButton
@@ -610,12 +605,76 @@ actor AccessibilityChannel: Channel {
         default: { _ in nil }
         }
         guard let button = finder(index) else {
-            return .error("Cannot find \(buttonName) button on track \(index)")
+            return .error("Track \(index) has no \(buttonName) button. Logic hides it on some track types, and when the track header is too narrow to show it.")
         }
-        guard AXHelpers.performAction(button, kAXPressAction) else {
-            return .error("Failed to click \(buttonName) on track \(index)")
+        // Only a value that is clearly on or off counts; anything else means "can't read it".
+        let state = { () -> Bool? in
+            switch AXHelpers.getValue(button) {
+            case let number as NSNumber where number == 0 || number == 1: number.boolValue
+            case let text as String where ["0", "false"].contains(text.lowercased()): false
+            case let text as String where ["1", "true"].contains(text.lowercased()): true
+            default: nil
+            }
         }
-        return .success("{\"track\":\(index),\"toggled\":\"\(buttonName)\"}")
+        // The button flips on each press, so press only when it isn't already in the requested state.
+        guard let current = state() else {
+            return .error("Cannot read \(buttonName) state on track \(index); not toggling blind")
+        }
+        let reply = { (changed: Bool) in
+            ChannelResult.success("{\"track\":\(index),\"\(stateKey)\":\(desired),\"changed\":\(changed)}")
+        }
+        if current == desired { return reply(false) }
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front to press \(buttonName)")
+        }
+        // Logic 13 accepts AXPress on these buttons and ignores it, so a real click follows.
+        AXHelpers.performAction(button, kAXPressAction)
+        if await Self.waitForToggle(state, toBe: desired) { return reply(true) }
+        // Click only when the button is still readable and still wrong, the call wasn't
+        // cancelled, and nothing (a dialog, another app) covers the spot we would click.
+        switch state() {
+        case desired: return reply(true)
+        case nil: return .error("Pressed \(buttonName) on track \(index); its state is now unknown")
+        default: break
+        }
+        guard !Task.isCancelled else {
+            return .error("Cancelled; \(buttonName) on track \(index) is still \(desired ? "off" : "on")")
+        }
+        guard let frame = AXHelpers.frame(button) else {
+            return .error("Cannot locate \(buttonName) on track \(index) to click it")
+        }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        guard Self.isOnTop(button, at: point) else {
+            return .error("Something is covering \(buttonName) on track \(index); close it and try again")
+        }
+        guard Self.click(at: point) else {
+            return .error("Could not click \(buttonName) on track \(index)")
+        }
+        if await Self.waitForToggle(state, toBe: desired) { return reply(true) }
+        return .error("Clicked \(buttonName) on track \(index) but could not confirm it is \(desired ? "on" : "off"); read logic://tracks to check")
+    }
+
+    /// True when the element under `point` is `element` or one of its children.
+    private static func isOnTop(_ element: AXUIElement, at point: CGPoint) -> Bool {
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(
+            AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit
+        ) == .success else { return false }
+        var current = hit
+        for _ in 0..<6 {
+            guard let node = current else { return false }
+            if CFEqual(node, element) { return true }
+            current = AXHelpers.getAttribute(node, kAXParentAttribute)
+        }
+        return false
+    }
+
+    private static func waitForToggle(_ state: () -> Bool?, toBe desired: Bool) async -> Bool {
+        for _ in 0..<20 {
+            if state() == desired { return true }
+            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+        }
+        return false
     }
 
     /// Logic 13's track name field is read-only to Accessibility, so this uses

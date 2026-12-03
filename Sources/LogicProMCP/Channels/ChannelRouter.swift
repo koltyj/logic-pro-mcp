@@ -23,7 +23,6 @@ actor ChannelRouter {
         "transport.set_tempo":        [.osc, .accessibility],
         "transport.get_state":        [.accessibility],
         "transport.goto_position":    [.coreMIDI, .cgEvent],
-        "transport.set_cycle_range":  [.accessibility],
 
         // Track state reading
         "track.get_tracks":           [.accessibility],
@@ -37,9 +36,9 @@ actor ChannelRouter {
         "track.create_external_midi": [.cgEvent, .accessibility],
         "track.delete":               [.cgEvent, .accessibility],
         "track.rename":               [.accessibility],
-        "track.set_mute":             [.accessibility, .cgEvent],
-        "track.set_solo":             [.accessibility, .cgEvent],
-        "track.set_arm":              [.accessibility, .cgEvent],
+        "track.set_mute":             [.accessibility],
+        "track.set_solo":             [.accessibility],
+        "track.set_arm":              [.accessibility],
         "track.duplicate":            [.cgEvent],
         "track.set_color":            [.accessibility],
         "track.create_stack":         [.accessibility],
