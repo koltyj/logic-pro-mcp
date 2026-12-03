@@ -35,18 +35,18 @@ public enum LogicProTools {
         description: """
             Start, stop and move the playhead in the open Logic Pro project: play, stop, record, \
             pause, rewind, fast_forward, toggle_cycle, toggle_metronome, toggle_count_in, \
-            set_tempo, goto_position, set_cycle_range. record starts recording on armed tracks. \
+            set_tempo, goto_position. record starts recording on armed tracks. \
             To read the current state without changing it, read the logic://transport/state resource. \
             Needs Logic Pro running on the same Mac.
             """,
         inputSchema: schema(
             commands: [
                 "play", "stop", "record", "pause", "rewind", "fast_forward", "toggle_cycle",
-                "toggle_metronome", "toggle_count_in", "set_tempo", "goto_position", "set_cycle_range",
+                "toggle_metronome", "toggle_count_in", "set_tempo", "goto_position",
             ],
             params: """
                 set_tempo: {tempo: 20-999 BPM}. goto_position: {bar: 1+} or {time: "HH:MM:SS:FF"}. \
-                set_cycle_range: {start: bar, end: bar}, end >= start. Other commands take no params.
+                Other commands take no params.
                 """
         ),
         annotations: .init(destructiveHint: false, openWorldHint: false)
