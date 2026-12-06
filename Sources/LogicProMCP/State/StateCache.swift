@@ -45,7 +45,8 @@ actor StateCache {
 
     /// Colors are remembered by track name, so a name shared by several tracks
     /// can't say which one was colored; those tracks report no color.
-    func updateTracks(_ newTracks: [TrackState]) {
+    @discardableResult
+    func updateTracks(_ newTracks: [TrackState]) -> [TrackState] {
         let counts = Dictionary(newTracks.map { ($0.name, 1) }, uniquingKeysWith: +)
         // Once a name is shared, no one can say which track the saved color belonged to.
         for (name, count) in counts where count > 1 { assignedColors.removeValue(forKey: name) }
@@ -54,6 +55,7 @@ actor StateCache {
             if counts[track.name] == 1 { track.color = track.color ?? assignedColors[track.name] }
             return track
         }
+        return tracks
     }
 
     func recordAssignedColor(_ color: Int, forTrackNamed name: String) {

@@ -229,8 +229,7 @@ struct TrackDispatcher {
         guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(result.message.utf8)) else {
             return .failure("Could not read the track list")
         }
-        await cache.updateTracks(tracks)
-        return .success(await cache.getTracks())
+        return .success(await cache.updateTracks(tracks))
     }
 
     /// Logic has no command that moves a track into or out of a stack, so this
