@@ -22,7 +22,7 @@ struct ResourceHandlers {
 
         switch uri {
         case "logic://transport/state":
-            return try await readTransportState(cache: cache, uri: uri)
+            return try await readTransportState(cache: cache, router: router, uri: uri)
 
         case "logic://tracks":
             return try await readTracks(cache: cache, uri: uri)
@@ -46,9 +46,18 @@ struct ResourceHandlers {
 
     // MARK: - Individual resource handlers
 
-    private static func readTransportState(cache: StateCache, uri: String) async throws -> ReadResource.Result {
+    private static func readTransportState(cache: StateCache, router: ChannelRouter, uri: String) async throws -> ReadResource.Result {
         let state = await cache.getTransport()
-        let json = encodeJSON(state)
+        let json: String
+        if state.lastUpdated == .distantPast {
+            let result = await router.route(operation: "transport.get_state")
+            guard case .success(let measured) = result else {
+                throw MCPError.internalError("Transport has not been read from Logic: \(result.message)")
+            }
+            json = measured
+        } else {
+            json = encodeJSON(state)
+        }
         return ReadResource.Result(
             contents: [.text(json, uri: uri, mimeType: "application/json")]
         )
