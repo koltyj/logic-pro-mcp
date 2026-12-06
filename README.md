@@ -91,11 +91,11 @@ Each command routes through the fastest available channel, with automatic fallba
 | `logic_organize` | Rename, color and stack the whole session | `logic_organize({params: {dry_run: true}})` |
 | `logic_tracks` | select, create_audio, rename, **set_color**, **create_stack**, **flatten_stack**, **stack_add**, **stack_remove**, mute, solo, arm... | `logic_tracks("set_color", {indices: [2], color: 5})` |
 | `logic_transport` | play, stop, record, set_tempo, goto_position... | `logic_transport("set_tempo", {tempo: 140})` |
-| `logic_mixer` | set_volume, set_pan, set_master_volume | `logic_mixer("set_volume", {track: 0, value: 0.8})` |
+| `logic_mixer` | set_volume, set_pan, set_master_volume, list_plugins, bypass_plugin | `logic_mixer("set_volume", {track: 0, value: 0.8})` |
 | `logic_midi` | send_note, send_cc, send_chord, mmc_play... | `logic_midi("send_note", {note: 60, velocity: 100, channel: 1, duration_ms: 500})` |
 | `logic_edit` | undo, redo, cut, copy, paste, quantize, split... | `logic_edit("quantize", {value: "1/16"})` |
 | `logic_navigate` | toggle_view, zoom_to_fit, create_marker | `logic_navigate("toggle_view", {view: "mixer"})` |
-| `logic_project` | new, open, save, save_as, close, launch, quit | `logic_project("open", {path: "/path/to/song.logicx"})` |
+| `logic_project` | new, open, save, save_as, close, bounce, launch, quit | `logic_project("open", {path: "/path/to/song.logicx"})` |
 | `logic_system` | health, permissions, refresh_cache, help | `logic_system("help", {category: "transport"})` |
 
 ### Resources (7 URIs — zero context cost)
@@ -178,6 +178,32 @@ Check permission status:
 LogicProMCP --check-permissions
 ```
 
+Request the permissions (shows the macOS consent dialogs):
+
+```bash
+LogicProMCP --request-permissions
+```
+
+The Automation pane has no "add" button — an entry appears there only after an
+app has actually attempted an Apple Event. `--check-permissions` queries TCC
+without prompting, so on a fresh machine it reports `NOT GRANTED (not yet
+requested)` indefinitely. `--request-permissions` triggers the real request,
+launching Logic Pro first if needed.
+
+Two caveats:
+
+- TCC attributes the request to the **responsible process**, not to this binary.
+  Running it in Terminal grants Terminal. If an MCP client spawns the server,
+  request the permissions from that client (`logic_system("permissions")`) or the
+  grant will not apply.
+- Rebuilding changes the binary's cdhash, which invalidates grants keyed to it.
+
+If a request was previously denied, macOS will not ask again until it is reset:
+
+```bash
+tccutil reset AppleEvents <host-bundle-id>   # e.g. com.apple.Terminal
+```
+
 ## Usage
 
 Once registered, ask your AI assistant naturally:
@@ -229,12 +255,53 @@ Logic Pro does not expose a programmatic API. This server works within macOS pla
 
 - UI element paths may change between Logic Pro versions
 - Some deep state (automation curves, region MIDI data) is not exposed via Accessibility
-- AX element labels may be localized on non-English macOS
+- AX element labels are localized; built-in spellings cover English and Traditional Chinese (see [Localization](#localization))
+- Plugin names come from the channel strip as displayed, so long names are truncated (e.g. `RX 10 Repa`), and inserts are only readable while the strip's insert area is visible
 - Plugin parameter control is limited to what's visible in the UI
 - OSC channel requires manual Logic Pro Control Surface setup
 - Track color is write-only from Logic's side; see the notes under "What's supported"
 
 This is the ceiling for Logic Pro automation given Apple's constraints.
+
+### Bouncing
+
+`logic_project("bounce", {...})` with a `directory` and `filename` runs the whole
+Bounce flow and returns once the file is written:
+
+```
+logic_project("bounce", {
+  directory: "~/Music/Bounces",   // must exist
+  filename: "mix",                // ".wav" is added for you
+  file_type: "wav",               // wav | aiff | caf (default wav)
+  bit_depth: 24,                  // 16 | 24 | 32 (float); omit to keep Logic's setting
+  sample_rate: 48000,             // omit to keep Logic's setting
+  overwrite: false,
+  timeout_seconds: 600
+})
+→ {"path": "/Users/you/Music/Bounces/mix.wav", "bytes": 83361392}
+```
+
+It writes exactly one PCM file (other destinations such as MP3 are switched off),
+bounces the range Logic would use (the cycle range when Cycle is on), and drives
+the dialog by role, identifier and value rather than by localized text. Without
+parameters, `bounce` just opens the dialog as before.
+
+### Localization
+
+Logic Pro localizes most AX descriptions, so the server matches every known
+spelling of each label (`Sources/LogicProMCP/Accessibility/AXLabels.swift`).
+English and Traditional Chinese are built in. To add a language:
+
+1. Run `swift Scripts/ax-dump.swift 8` with Logic Pro open (add `--focused`
+   to dump an open dialog) and note the descriptions Logic shows.
+2. Add them to `AXLabels.swift` and open a PR, or, without rebuilding, point
+   `LOGIC_PRO_MCP_AX_LABELS` at a JSON file of extra spellings:
+
+```json
+{ "mute": ["Stumm"], "mixer": ["Mixer"], "bypass": ["Bypass"] }
+```
+
+The keys are the label keys in `AXLabels.swift`.
 
 ## Changelog
 
@@ -254,6 +321,9 @@ swift test
 
 # Check permissions without starting server
 .build/debug/LogicProMCP --check-permissions
+
+# Request permissions (shows the macOS consent dialogs)
+.build/debug/LogicProMCP --request-permissions
 ```
 
 ### Project Structure

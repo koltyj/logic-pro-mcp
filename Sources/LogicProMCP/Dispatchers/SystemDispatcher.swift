@@ -50,6 +50,11 @@ struct SystemDispatcher {
                 isError: false
             )
 
+        case "dialog_state", "dialog_respond":
+            let result = await router.route(operation: command == "dialog_state" ? "dialog.state" : "dialog.respond",
+                                            params: params["button"]?.stringValue.map { ["button": $0] } ?? [:])
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
         case "help":
             let category = params["category"]?.stringValue ?? "all"
             let helpText = Self.helpText(for: category)
@@ -57,7 +62,7 @@ struct SystemDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown system command: \(command). Available: health, permissions, refresh_cache, help")],
+                content: [.text("Unknown system command: \(command). Available: health, permissions, refresh_cache, help, dialog_state, dialog_respond")],
                 isError: true
             )
         }
@@ -97,6 +102,8 @@ struct SystemDispatcher {
                   rename            -> { index: Int, name: String }
                   mute              -> { index: Int, enabled: Bool }
                   solo              -> { index: Int, enabled: Bool }
+                  input_monitoring  -> { index: Int, enabled: Bool }
+                  create_external_midi -> {}
                   arm               -> { index: Int, enabled: Bool }
                   set_color         -> { indices: [Int], color: Int } — 1-96, Logic's palette left to right, top row first
                   create_stack      -> { indices: [Int], kind: "folder"|"summing", name?: String }
@@ -131,6 +138,8 @@ struct SystemDispatcher {
                   set_volume        -> { track: Int, value: Float } (0.0-1.0)
                   set_pan           -> { track: Int, value: Float } (-1.0 to 1.0)
                   set_master_volume -> { value: Float }
+                  bypass_plugin     -> { track: Int, slot: Int, bypassed: Bool } — slot counts loaded plugins only
+                  list_plugins      -> { track: Int } — Loaded inserts: index, display name, bypass state
 
                 Read state via resource: logic://mixer
                 """
@@ -177,7 +186,9 @@ struct SystemDispatcher {
                   toggle_view       -> { view: String } (mixer, piano_roll, score,
                                        step_editor, library, inspector, automation)
                   zoom_to_fit       -> {}
-                  create_marker     -> { name: String } — At the playhead
+                  create_marker     -> {} (Logic supplies the name)
+                  get_markers       -> {}
+                  goto_marker       -> { index } or { name }
                 """
 
         case "project":
@@ -188,6 +199,9 @@ struct SystemDispatcher {
                   save              -> {} — Save current project
                   save_as           -> { path: String } — Save to new path
                   close             -> {} — Close project
+                  bounce            -> {} — Open bounce dialog
+                  bounce            -> { directory, filename, file_type?, bit_depth?, sample_rate?, overwrite?, timeout_seconds? }
+                                       — Bounce to one PCM file and wait for it; returns { path, bytes }
                   launch            -> {} — Launch Logic Pro
                   quit              -> {} — Quit Logic Pro
 
@@ -199,6 +213,8 @@ struct SystemDispatcher {
                 logic_system commands:
                   health            -> {} — Channel status + cache info
                   permissions       -> {} — macOS permission status
+                  dialog_state      -> {}
+                  dialog_respond    -> { button: exact title }
                   refresh_cache     -> {} — Force AX re-poll
                   help              -> { category: String } — Param docs per category
 

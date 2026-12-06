@@ -52,10 +52,15 @@ enum AXValueExtractors {
             return nil
         }
         if let number = value as? NSNumber {
-            return number.intValue != 0
+            guard number == 0 || number == 1 else { return nil }
+            return number.boolValue
         }
         if let string = value as? String {
-            return string == "1" || string.lowercased() == "true"
+            switch string.lowercased() {
+            case "1", "true": return true
+            case "0", "false": return false
+            default: return nil
+            }
         }
         return nil
     }
@@ -90,10 +95,10 @@ enum AXValueExtractors {
     /// Read a track header and extract its basic state.
     static func extractTrackState(from header: AXUIElement, index: Int) -> TrackState {
         let name = extractTrackName(from: header)
-        let muted = extractToggleState(from: header, description: "Mute") ?? false
-        let soloed = extractToggleState(from: header, description: "Solo") ?? false
-        let armed = extractToggleState(from: header, description: "Record Enable")
-            ?? extractToggleState(from: header, description: "Record")
+        let muted = extractToggleState(from: header, label: AXLabels.mute) ?? false
+        let soloed = extractToggleState(from: header, label: AXLabels.solo) ?? false
+        let armed = extractToggleState(from: header, label: AXLabels.recordEnable)
+            ?? extractToggleState(from: header, label: AXLabels.record)
             ?? false
         let selected = isTrackSelected(header)
         let trackType = inferTrackType(from: header)
@@ -122,29 +127,29 @@ enum AXValueExtractors {
         var resolvedCycle = false
         var resolvedMetronome = false
 
-        let checkboxes = AXHelpers.findAllDescendants(of: transport, role: kAXCheckBoxRole, maxDepth: 4)
+        let checkboxes = AXHelpers.findAllDescendants(of: transport, role: kAXCheckBoxRole, maxDepth: AXLogicProElements.transportSearchDepth)
         for checkbox in checkboxes {
             let desc = AXHelpers.getDescription(checkbox) ?? AXHelpers.getTitle(checkbox) ?? ""
             let pressed = extractCheckboxState(checkbox) ?? extractButtonState(checkbox) ?? false
             let descLower = desc.lowercased()
 
-            if !resolvedPlay && descLower == "play" {
+            if !resolvedPlay && (AXLabels.play.matches(desc) || AXHelpers.getIdentifier(checkbox) == "controlBar/playButton") {
                 state.isPlaying = pressed
                 resolvedPlay = true
-            } else if !resolvedRecord && descLower == "record" {
+            } else if !resolvedRecord && (AXLabels.record.matches(desc) || AXHelpers.getIdentifier(checkbox) == "controlBar/recordButton") {
                 state.isRecording = pressed
                 resolvedRecord = true
-            } else if !resolvedCycle && descLower == "cycle" {
+            } else if !resolvedCycle && (AXLabels.cycle.matches(desc) || AXHelpers.getIdentifier(checkbox) == "controlBar/cycleButton") {
                 state.isCycleEnabled = pressed
                 resolvedCycle = true
-            } else if !resolvedMetronome && (descLower.contains("metronome") || descLower.contains("click")) {
+            } else if !resolvedMetronome && (AXLabels.metronome.matches(desc) || descLower.contains("metronome") || descLower.contains("click")) {
                 state.isMetronomeEnabled = pressed
                 resolvedMetronome = true
             }
         }
 
         // Legacy fallback: resolve only controls absent from the Logic Pro 12 checkbox tree.
-        let buttons = AXHelpers.findAllDescendants(of: transport, role: kAXButtonRole, maxDepth: 4)
+        let buttons = AXHelpers.findAllDescendants(of: transport, role: kAXButtonRole, maxDepth: AXLogicProElements.transportSearchDepth)
         for button in buttons {
             let desc = AXHelpers.getDescription(button) ?? AXHelpers.getTitle(button) ?? ""
             let pressed = extractButtonState(button) ?? false
@@ -159,13 +164,13 @@ enum AXValueExtractors {
             } else if !resolvedCycle && (descLower.contains("cycle") || descLower.contains("loop")) {
                 state.isCycleEnabled = pressed
                 resolvedCycle = true
-            } else if !resolvedMetronome && (descLower.contains("metronome") || descLower.contains("click")) {
+            } else if !resolvedMetronome && (AXLabels.metronome.matches(desc) || descLower.contains("metronome") || descLower.contains("click")) {
                 state.isMetronomeEnabled = pressed
                 resolvedMetronome = true
             }
         }
 
-        let sliders = AXHelpers.findAllDescendants(of: transport, role: kAXSliderRole, maxDepth: 4)
+        let sliders = AXHelpers.findAllDescendants(of: transport, role: kAXSliderRole, maxDepth: AXLogicProElements.transportSearchDepth)
         var resolvedTempo = false
         var resolvedPosition = false
         var bar: Int?
@@ -174,8 +179,8 @@ enum AXValueExtractors {
         var tick: Int?
         for slider in sliders {
             guard let value = extractSliderValue(slider) else { continue }
-            switch AXHelpers.getDescription(slider)?.lowercased() {
-            case "tempo":
+            switch AXLogicProElements.label(of: slider).lowercased() {
+            case let label where AXLabels.tempo.matches(label):
                 state.tempo = value
                 resolvedTempo = true
             case "bar": bar = Int(value)
@@ -185,13 +190,14 @@ enum AXValueExtractors {
             default: break
             }
         }
-        if let bar, let beat, let division, let tick {
-            state.position = "\(bar).\(beat).\(division).\(tick)"
+        // Logic Pro 13's compact display may expose only bar and beat.
+        if let bar, let beat {
+            state.position = "\(bar).\(beat).\(division ?? 1).\(tick ?? 1)"
             resolvedPosition = true
         }
 
         // Legacy fallback: text-based tempo and position.
-        let texts = AXHelpers.findAllDescendants(of: transport, role: kAXStaticTextRole, maxDepth: 4)
+        let texts = AXHelpers.findAllDescendants(of: transport, role: kAXStaticTextRole, maxDepth: AXLogicProElements.transportSearchDepth)
         for text in texts {
             guard let value = extractTextValue(text) else { continue }
             let desc = AXHelpers.getDescription(text) ?? ""
@@ -250,16 +256,16 @@ enum AXValueExtractors {
         return AXHelpers.getTitle(header) ?? "Untitled"
     }
 
-    private static func extractToggleState(from header: AXUIElement, description: String) -> Bool? {
+    private static func extractToggleState(from header: AXUIElement, label: AXLabel) -> Bool? {
         if let checkbox = AXHelpers.findDescendant(
-            of: header, role: kAXCheckBoxRole, description: description, maxDepth: 4
+            of: header, role: kAXCheckBoxRole, description: label, maxDepth: 4
         ) {
             return extractCheckboxState(checkbox) ?? extractButtonState(checkbox)
         }
         let buttons = AXHelpers.findAllDescendants(of: header, role: kAXButtonRole, maxDepth: 4)
         for button in buttons {
             let desc = AXHelpers.getDescription(button) ?? AXHelpers.getTitle(button) ?? ""
-            if desc.hasPrefix(description) || desc.lowercased().contains(description.lowercased()) {
+            if label.isContained(in: desc) {
                 return extractButtonState(button)
             }
         }
@@ -268,7 +274,7 @@ enum AXValueExtractors {
 
     private static func extractHasFocus(from header: AXUIElement) -> Bool? {
         guard let focus = AXHelpers.findDescendant(
-            of: header, role: kAXRadioButtonRole, description: "Has Focus", maxDepth: 4
+            of: header, role: kAXRadioButtonRole, description: AXLabels.hasFocus, maxDepth: 4
         ) else {
             return nil
         }

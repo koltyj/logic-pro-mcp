@@ -55,9 +55,31 @@ struct MixerDispatcher {
             )
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
+        case "bypass_plugin":
+            guard let track = params["track"]?.intValue ?? params["track_index"]?.intValue, track >= 0,
+                  let slot = params["slot"]?.intValue, slot >= 0,
+                  let bypassed = params["bypassed"]?.boolValue else {
+                return error("bypass_plugin requires nonnegative track and slot indices and a bypassed boolean")
+            }
+            let result = await router.route(
+                operation: "plugin.bypass",
+                params: ["track_index": String(track), "slot": String(slot), "bypassed": String(bypassed)]
+            )
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
+        case "list_plugins":
+            guard let track = params["track"]?.intValue ?? params["track_index"]?.intValue else {
+                return CallTool.Result(content: [.text("list_plugins requires 'track'")], isError: true)
+            }
+            let result = await router.route(
+                operation: "plugin.list",
+                params: ["track_index": String(track)]
+            )
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
         default:
             return CallTool.Result(
-                content: [.text("Unknown mixer command: \(command). Available: set_volume, set_pan, set_master_volume")],
+                content: [.text("Unknown mixer command: \(command). Available: set_volume, set_pan, set_master_volume, list_plugins, bypass_plugin")],
                 isError: true
             )
         }

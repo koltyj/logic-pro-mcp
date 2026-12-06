@@ -105,7 +105,7 @@ public enum LogicProTools {
         title: "Logic Pro tracks",
         description: """
             Change single tracks or a chosen set of tracks in the open Logic Pro project: select, \
-            create (audio, instrument, drummer), delete, duplicate, rename, mute, solo, \
+            create (audio, instrument, external MIDI, drummer), delete, duplicate, rename, mute, solo, \
             arm, set_color, and track stacks (create_stack, flatten_stack, stack_add, stack_remove). \
             Track indexes are 0-based, top to bottom; read logic://tracks first to get them. To clean \
             up a whole session at once, use logic_organize instead. delete removes the track and its \
@@ -115,11 +115,11 @@ public enum LogicProTools {
             """,
         inputSchema: schema(
             commands: [
-                "select", "create_audio", "create_instrument", "create_drummer", "delete", "duplicate", "rename", "mute", "solo", "arm", "set_color", "create_stack",
+                "select", "create_audio", "create_instrument", "create_drummer", "create_external_midi", "input_monitoring", "delete", "duplicate", "rename", "mute", "solo", "arm", "set_color", "create_stack",
                 "flatten_stack", "stack_add", "stack_remove",
             ],
             params: """
-                select: {index} or {name}. rename: {index, name}. mute/solo/arm: {index, enabled}. \
+                select: {index} or {name}. rename: {index, name}. mute/solo/arm/input_monitoring: {index, enabled}. \
                 delete/duplicate: {index}. set_color: {indices: [Int], color: 1-96} (Logic's palette, \
                 4 rows of 24, top-left is 1). create_stack: {indices: [Int], kind: "folder"|"summing", \
                 name?}. flatten_stack: {index} of the stack's main track. stack_add/stack_remove: \
@@ -134,15 +134,16 @@ public enum LogicProTools {
         name: "logic_mixer",
         title: "Logic Pro mixer",
         description: """
-            Set channel strip levels in the open Logic Pro project: set_volume, set_pan, \
+            Read or bypass plugin inserts and set channel strip levels in the open Logic Pro project: set_volume, set_pan, \
             set_master_volume. Track indexes are 0-based, as in logic://tracks, and change when \
             tracks are added, removed or stacked, so re-read them before retrying. Values are \
             absolute, not relative. To read current levels and plug-ins, read the logic://mixer \
             resource.
             """,
         inputSchema: schema(
-            commands: ["set_volume", "set_pan", "set_master_volume"],
+            commands: ["set_volume", "set_pan", "set_master_volume", "list_plugins", "bypass_plugin"],
             params: """
+                list_plugins: {track}. bypass_plugin: {track, slot, bypassed}. Slots count visible loaded inserts from zero. \
                 set_volume: {track, value: 0.0-1.0}. set_pan: {track, value: -1.0 left to 1.0 right}. \
                 set_master_volume: {value: 0.0-1.0}.
                 """
@@ -210,10 +211,10 @@ public enum LogicProTools {
             playhead, use logic_transport goto_position.
             """,
         inputSchema: schema(
-            commands: ["toggle_view", "zoom_to_fit", "create_marker"],
+            commands: ["toggle_view", "zoom_to_fit", "create_marker", "get_markers", "goto_marker"],
             params: """
                 toggle_view: {view: "mixer"|"piano_roll"|"score"|"step_editor"|"library"|"inspector"|\
-                "automation"}. create_marker: {name} (default "Marker"). zoom_to_fit takes no params.
+                "automation"}. get_markers: {}. goto_marker: {name} or {index}. create_marker: {} (Logic supplies the name). zoom_to_fit takes no params.
                 """
         ),
         annotations: .init(destructiveHint: false, openWorldHint: false)
@@ -224,15 +225,16 @@ public enum LogicProTools {
         title: "Logic Pro projects",
         description: """
             Open, save and close Logic Pro projects and start or quit Logic: new, open, save, \
-            save_as, close, launch, quit. open and save_as take a path to a .logicx project. \
+            save_as, close, bounce, launch, quit. open and save_as take a path to a .logicx project. \
             close and quit can leave Logic's save prompt open for the person at the Mac to answer. \
             To read the project name, sample rate and time signature, read logic://project/info.
             """,
         inputSchema: schema(
-            commands: ["new", "open", "save", "save_as", "close", "launch", "quit"],
+            commands: ["new", "open", "save", "save_as", "close", "bounce", "launch", "quit"],
             params: """
+                bounce: {} opens the dialog. To export, pass {directory, filename, file_type?, bit_depth?, sample_rate?, overwrite?, timeout_seconds?}. \
                 open: {path} to an existing .logicx project. save_as: {path} ending in .logicx in an \
-                existing folder. Other commands take no params.
+                existing folder.
                 """
         ),
         annotations: .init(destructiveHint: true, openWorldHint: false)
@@ -245,16 +247,15 @@ public enum LogicProTools {
             Check that the Logic Pro server can reach Logic, and get help: health (which control \
             channels work, cache age, whether Logic is running), permissions (macOS Accessibility \
             and Automation status), refresh_cache (marks the server active so its background reads of Logic speed up; it does not wait for a read), help (full param \
-            docs for one tool). Call health or permissions first when other tools fail. Changes \
-            nothing in Logic.
+            docs for one tool). dialog_state reads a prompt. dialog_respond presses its named button. Call health or permissions first when other tools fail.
             """,
         inputSchema: schema(
-            commands: ["health", "permissions", "refresh_cache", "help"],
+            commands: ["health", "permissions", "refresh_cache", "help", "dialog_state", "dialog_respond"],
             params: """
                 help: {category: "organize"|"transport"|"tracks"|"mixer"|"midi"|"edit"|"navigate"|\
-                "project"|"system"}; leave it out for an overview. Other commands take no params.
+                "project"|"system"}; leave it out for an overview. dialog_respond: {button: exact title}. Other commands take no params.
                 """
         ),
-        annotations: .init(readOnlyHint: true, openWorldHint: false)
+        annotations: .init(destructiveHint: true, openWorldHint: false)
     )
 }

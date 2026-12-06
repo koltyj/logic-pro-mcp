@@ -73,6 +73,7 @@ actor CGEventChannel: Channel {
         "project.save":               .cmd(1),          // Cmd+S
         "project.save_as":            .cmdShift(1),     // Cmd+Shift+S
         "project.close":              .cmd(13),         // Cmd+W
+        "project.bounce":             .cmd(11),         // Cmd+B (Bounce Project or Section)
 
         // Track creation
         "track.create_audio":         .cmdOption(0),    // Option+Cmd+A (approximate)
@@ -124,7 +125,7 @@ actor CGEventChannel: Channel {
             do {
                 try await Task.sleep(for: .milliseconds(100))
             } catch {
-                return .error("Cancelled before entering the Go To Position value")
+                return .terminal("Cancelled before entering the Go To Position value")
             }
             // Focus can move during the 100ms wait, and Logic Pro would then
             // discard the remaining events while postKeyEvent still reported
@@ -133,7 +134,7 @@ actor CGEventChannel: Channel {
                 return .error("Could not bring Logic Pro to the front; it would discard the keystroke")
             }
             guard postText(position, pid: pid), postKeyEvent(keyCode: 36, flags: [], pid: pid) else {
-                return .error("Failed to enter Go To Position value")
+                return .terminal("Failed to enter Go To Position value")
             }
             return .unverified("Go To Position was posted for \(position); Logic outcome is not verified")
         }

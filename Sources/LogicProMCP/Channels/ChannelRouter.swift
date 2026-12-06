@@ -6,40 +6,53 @@ import Foundation
 /// If the primary channel fails or is unavailable, the router tries
 /// each fallback in order.
 actor ChannelRouter {
+    private let dialogBlocker: (@Sendable () -> String?)?
+
+    init(dialogBlocker: (@Sendable () -> String?)? = nil) {
+        self.dialogBlocker = dialogBlocker
+    }
+
     private var channels: [ChannelID: any Channel] = [:]
 
     /// Static routing table: operation → ordered list of channels to try.
     /// Operations are prefixed by category (e.g., "transport.play", "track.mute").
     private static let routingTable: [String: [ChannelID]] = [
         // Transport — MMC via CoreMIDI, fallback to keyboard, then AppleScript
-        "transport.play":             [.coreMIDI, .cgEvent, .appleScript],
-        "transport.stop":             [.coreMIDI, .cgEvent, .appleScript],
-        "transport.record":           [.coreMIDI, .cgEvent, .appleScript],
-        "transport.pause":            [.coreMIDI, .cgEvent, .appleScript],
-        "transport.rewind":           [.coreMIDI, .cgEvent],
-        "transport.fast_forward":     [.coreMIDI, .cgEvent],
-        "transport.toggle_cycle":     [.cgEvent, .accessibility],
-        "transport.toggle_metronome": [.cgEvent, .accessibility],
-        "transport.set_tempo":        [.osc, .accessibility],
+        "transport.play":             [.accessibility, .cgEvent],
+        "transport.stop":             [.accessibility, .cgEvent],
+        "transport.record":           [.accessibility, .cgEvent],
+        "transport.pause":            [.cgEvent, .coreMIDI],
+        "transport.rewind":           [.cgEvent, .coreMIDI],
+        "transport.fast_forward":     [.cgEvent, .coreMIDI],
+        "transport.toggle_count_in": [.accessibility],
+        "transport.toggle_cycle":     [.accessibility, .cgEvent],
+        "transport.toggle_metronome": [.accessibility, .cgEvent],
+        // Accessibility first: route() returns on the first non-error result,
+        // and OSC can only ever answer .unverified, so listing OSC first meant
+        // the channel that can read the tempo back never ran at all.
+        "transport.set_tempo":        [.accessibility, .osc],
         "transport.get_state":        [.accessibility],
-        "transport.goto_position":    [.coreMIDI, .cgEvent],
+        "transport.goto_position":    [.accessibility, .cgEvent],
 
         // Track state reading
         "track.get_tracks":           [.accessibility],
         "track.get_selected":         [.accessibility],
 
         // Track mutation — AX click, fallback to keyboard
-        "track.select":               [.accessibility, .cgEvent],
-        "track.create_audio":         [.cgEvent, .accessibility],
-        "track.create_instrument":    [.cgEvent, .accessibility],
+        "track.select":               [.accessibility],
+        "track.create_audio":         [.accessibility],
+        "track.create_instrument":    [.accessibility],
         "track.create_drummer":       [.cgEvent, .accessibility],
-        "track.create_external_midi": [.cgEvent, .accessibility],
-        "track.delete":               [.cgEvent, .accessibility],
+        "track.create_external_midi": [.accessibility],
+        "track.delete":               [.accessibility],
         "track.rename":               [.accessibility],
         "track.set_mute":             [.accessibility],
         "track.set_solo":             [.accessibility],
+        "track.set_input_monitoring": [.accessibility],
+        "dialog.state":               [.accessibility],
+        "dialog.respond":             [.accessibility],
         "track.set_arm":              [.accessibility],
-        "track.duplicate":            [.cgEvent],
+        "track.duplicate":            [.accessibility],
         "track.set_color":            [.accessibility],
         "track.create_stack":         [.accessibility],
         "track.flatten_stack":        [.accessibility],
@@ -48,8 +61,8 @@ actor ChannelRouter {
 
         // Mixer — OSC primary for continuous, AX fallback
         "mixer.get_state":            [.accessibility],
-        "mixer.set_volume":           [.osc, .accessibility],
-        "mixer.set_pan":              [.osc, .accessibility],
+        "mixer.set_volume":           [.accessibility, .osc],
+        "mixer.set_pan":              [.accessibility, .osc],
         "mixer.set_send":             [.osc, .accessibility],
         "mixer.set_output":           [.accessibility],
         "mixer.set_input":            [.accessibility],
@@ -82,7 +95,7 @@ actor ChannelRouter {
         // Navigation — keyboard primary, AX menu fallback
         "nav.goto_bar":               [.cgEvent, .accessibility],
         "nav.goto_marker":            [.cgEvent, .accessibility],
-        "nav.create_marker":          [.cgEvent],
+        "nav.create_marker":          [.accessibility],
         "nav.delete_marker":          [.cgEvent, .accessibility],
         "nav.rename_marker":          [.accessibility],
         "nav.get_markers":            [.accessibility],
@@ -90,8 +103,8 @@ actor ChannelRouter {
         "nav.set_zoom_level":         [.cgEvent],
 
         // Editing — keyboard primary
-        "edit.undo":                  [.cgEvent, .accessibility],
-        "edit.redo":                  [.cgEvent, .accessibility],
+        "edit.undo":                  [.accessibility],
+        "edit.redo":                  [.accessibility],
         "edit.cut":                   [.cgEvent],
         "edit.copy":                  [.cgEvent],
         "edit.paste":                 [.cgEvent],
@@ -105,21 +118,22 @@ actor ChannelRouter {
 
         // Project — AppleScript for lifecycle, keyboard for save/bounce
         "project.new":                [.appleScript],
-        "project.open":               [.appleScript],
-        "project.save":               [.cgEvent, .appleScript],
+        "project.open":               [.accessibility],
+        "project.save":               [.accessibility],
         "project.save_as":            [.appleScript],
-        "project.close":              [.cgEvent, .appleScript],
+        "project.close":              [.accessibility],
         "project.get_info":           [.accessibility],
-        "project.bounce":             [.cgEvent, .accessibility],
+        "project.bounce":             [.cgEvent],
+        "project.bounce_export":      [.accessibility],
         "project.is_running":         [],  // No channel needed — pure process check
 
         // Views — keyboard toggle
-        "view.toggle_mixer":          [.cgEvent, .accessibility],
-        "view.toggle_piano_roll":     [.cgEvent, .accessibility],
+        "view.toggle_mixer":          [.accessibility, .cgEvent],
+        "view.toggle_piano_roll":     [.accessibility, .cgEvent],
         "view.toggle_score_editor":   [.cgEvent, .accessibility],
         "view.toggle_step_editor":    [.cgEvent, .accessibility],
-        "view.toggle_library":        [.cgEvent, .accessibility],
-        "view.toggle_inspector":      [.cgEvent, .accessibility],
+        "view.toggle_library":        [.accessibility, .cgEvent],
+        "view.toggle_inspector":      [.accessibility, .cgEvent],
 
         // Regions
         "region.get_regions":         [.accessibility],
@@ -175,6 +189,13 @@ actor ChannelRouter {
 
     /// Route an operation through its fallback chain.
     /// Returns the result from the first channel that succeeds.
+    /// The fallback chain for an operation, or an empty array if unrouted.
+    /// Exposed so tests can pin an operation's channel order without standing
+    /// up the channels themselves.
+    static func channelChain(for operation: String) -> [ChannelID] {
+        routingTable[operation] ?? []
+    }
+
     func route(operation: String, params: [String: String] = [:]) async -> ChannelResult {
         guard let chain = Self.routingTable[operation] else {
             return .error("Unknown operation: \(operation)")
@@ -185,7 +206,11 @@ actor ChannelRouter {
             return .success("No channel required for \(operation)")
         }
 
-        var lastError: String = "No channels available"
+        if !operation.contains(".get_"), !operation.hasPrefix("dialog."), operation != "plugin.list",
+           operation != "midi.list_ports", operation != "project.bounce_export",
+           let reason = dialogBlocker?() { return .error(reason) }
+
+        var errors: [String] = []
 
         for channelID in chain {
             guard let channel = channels[channelID] else {
@@ -193,11 +218,13 @@ actor ChannelRouter {
                 continue
             }
 
-            let health = await channel.healthCheck()
-            guard health.available else {
-                Log.debug("Channel \(channelID.rawValue) unhealthy: \(health.detail), trying next", subsystem: "router")
-                lastError = "Channel \(channelID.rawValue): \(health.detail)"
-                continue
+            if operation != "project.open" {
+                let health = await channel.healthCheck()
+                if !health.available {
+                    Log.debug("Channel \(channelID.rawValue) unhealthy: \(health.detail), trying next", subsystem: "router")
+                    errors.append("\(channelID.rawValue): \(health.detail)")
+                    continue
+                }
             }
 
             let result = await channel.execute(operation: operation, params: params)
@@ -210,11 +237,20 @@ actor ChannelRouter {
                 return result
             case .error(let msg):
                 Log.debug("\(operation) failed via \(channelID.rawValue): \(msg), trying next", subsystem: "router")
-                lastError = msg
+                errors.append("\(channelID.rawValue): \(msg)")
+            case .terminal(let msg):
+                // The channel knows the answer. Every channel below it is a
+                // weaker way to do the same thing — for set_tempo, one that
+                // cannot read the tempo back at all — so falling through
+                // would replace a known failure with an unverifiable claim
+                // of success.
+                Log.debug("\(operation) answered conclusively by \(channelID.rawValue): \(msg), not trying others", subsystem: "router")
+                return result
             }
         }
 
-        return .error("All channels exhausted for \(operation). Last error: \(lastError)")
+        let detail = errors.isEmpty ? "No channels available" : errors.joined(separator: " | ")
+        return .error("All channels exhausted for \(operation). \(detail)")
     }
 
     /// Get health status for all registered channels.

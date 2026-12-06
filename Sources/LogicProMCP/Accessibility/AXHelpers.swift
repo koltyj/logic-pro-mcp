@@ -40,6 +40,20 @@ enum AXHelpers {
         return result
     }
 
+    /// Set an attribute, returning the AX error rather than a Bool.
+    /// Callers that retry need to tell a refusal apart from a transient
+    /// kAXErrorCannotComplete, which Logic Pro returns while it is busy.
+    static func setAttributeResult(
+        _ element: AXUIElement, _ attribute: String, _ value: CFTypeRef
+    ) -> AXError {
+        AXUIElementSetAttributeValue(element, attribute as CFString, value)
+    }
+
+    /// Perform an action, returning the AX error rather than a Bool.
+    static func performActionResult(_ element: AXUIElement, _ action: String) -> AXError {
+        AXUIElementPerformAction(element, action as CFString)
+    }
+
     /// Perform a named action on an AX element (e.g. kAXPressAction).
     /// Returns true on success.
     @discardableResult
@@ -56,6 +70,12 @@ enum AXHelpers {
     /// Get the title of an element.
     static func getTitle(_ element: AXUIElement) -> String? {
         getAttribute(element, kAXTitleAttribute)
+    }
+
+    /// Subrole, e.g. AXStandardWindow. Distinguishes a project window from a
+    /// plugin editor or a dialog, which share the AXWindow role.
+    static func getSubrole(_ element: AXUIElement) -> String? {
+        getAttribute(element, kAXSubroleAttribute)
     }
 
     /// Get the identifier of an element.
@@ -107,6 +127,57 @@ enum AXHelpers {
                 of: child, role: role, title: title, identifier: identifier, description: description,
                 maxDepth: maxDepth - 1
             ) {
+                return found
+            }
+        }
+        return nil
+    }
+
+    /// Find a direct child whose AXDescription matches any spelling of `label`.
+    static func findChild(
+        of element: AXUIElement,
+        role: String? = nil,
+        description label: AXLabel
+    ) -> AXUIElement? {
+        getChildren(element).first { child in
+            (role == nil || getRole(child) == role) && label.matches(getDescription(child))
+        }
+    }
+
+    /// Recursive search for an element whose AXDescription matches any spelling of `label`.
+    static func findDescendant(
+        of element: AXUIElement,
+        role: String? = nil,
+        description label: AXLabel,
+        maxDepth: Int = 10
+    ) -> AXUIElement? {
+        findDescendant(of: element, maxDepth: maxDepth) { child in
+            (role == nil || getRole(child) == role) && label.matches(getDescription(child))
+        }
+    }
+
+    /// Recursive search for an element whose AXTitle matches any spelling of `label`.
+    static func findDescendant(
+        of element: AXUIElement,
+        role: String? = nil,
+        title label: AXLabel,
+        maxDepth: Int = 10
+    ) -> AXUIElement? {
+        findDescendant(of: element, maxDepth: maxDepth) { child in
+            (role == nil || getRole(child) == role) && label.matches(getTitle(child))
+        }
+    }
+
+    /// Depth-first search with an arbitrary predicate.
+    static func findDescendant(
+        of element: AXUIElement,
+        maxDepth: Int = 10,
+        where predicate: (AXUIElement) -> Bool
+    ) -> AXUIElement? {
+        guard maxDepth > 0 else { return nil }
+        for child in getChildren(element) {
+            if predicate(child) { return child }
+            if let found = findDescendant(of: child, maxDepth: maxDepth - 1, where: predicate) {
                 return found
             }
         }
@@ -165,6 +236,28 @@ enum AXHelpers {
         guard AXValueGetValue(positionValue, .cgPoint, &origin),
               AXValueGetValue(sizeValue, .cgSize, &size) else { return nil }
         return CGRect(origin: origin, size: size)
+    }
+
+    /// Re-run `probe` every 100 ms until it returns a value or `seconds` pass.
+    /// Logic Pro applies many AX actions asynchronously, so a value read
+    /// straight after a press is often the old one.
+    static func poll<T>(seconds: Double, isolation: isolated (any Actor)? = #isolation, _ probe: () -> T?) async -> T? {
+        let deadline = Date().addingTimeInterval(seconds)
+        repeat {
+            if let value = probe() { return value }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
+        } while Date() < deadline && !Task.isCancelled
+        return probe()
+    }
+
+    /// Get the on-screen position of an element (kAXPositionAttribute).
+    static func getPosition(_ element: AXUIElement) -> CGPoint? {
+        var value: AnyObject?
+        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &value) == .success,
+              let axValue = value, CFGetTypeID(axValue) == AXValueGetTypeID() else { return nil }
+        var point = CGPoint.zero
+        guard AXValueGetValue(axValue as! AXValue, .cgPoint, &point) else { return nil }
+        return point
     }
 
     /// Get the description of an element (kAXDescriptionAttribute).

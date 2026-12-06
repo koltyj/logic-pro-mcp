@@ -39,6 +39,10 @@ struct TrackDispatcher {
             let result = await router.route(operation: "track.create_instrument")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
+        case "create_external_midi":
+            let result = await router.route(operation: "track.create_external_midi")
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
         case "create_drummer":
             let result = await router.route(operation: "track.create_drummer")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
@@ -99,6 +103,14 @@ struct TrackDispatcher {
                 operation: "track.set_solo",
                 params: ["index": String(index), "soloed": String(enabled)]
             )
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
+        case "input_monitoring":
+            guard let index = params["index"]?.intValue, index >= 0,
+                  let enabled = params["enabled"]?.boolValue else {
+                return error("input_monitoring requires a nonnegative index and enabled boolean")
+            }
+            let result = await router.route(operation: "track.set_input_monitoring", params: ["index": String(index), "enabled": String(enabled)])
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "arm":
@@ -185,7 +197,7 @@ struct TrackDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
+                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, create_external_midi, input_monitoring, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
                 isError: true
             )
         }

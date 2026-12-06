@@ -28,7 +28,7 @@ actor LogicProServer {
             )
         )
 
-        self.router = ChannelRouter()
+        self.router = ChannelRouter(dialogBlocker: AXLogicProElements.dialogBlocker)
         self.cache = StateCache()
 
         // Create channel instances
