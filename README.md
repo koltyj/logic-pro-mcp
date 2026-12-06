@@ -47,10 +47,10 @@ Notes on how these work:
 - **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them, because ungrouping a summing stack deletes its channel strip and plugins.
 - **One command at a time.** Track and organize calls queue behind each other, so two calls sent at once can't act on each other's selection.
 - **Stack membership** comes from Logic's track numbers. A closed stack hides its tracks, so they show up as the numbers it skips. `stack_add`, `stack_remove` and `logic_organize` close open stacks first.
-- **Tested in Logic Pro 13.** Every command here was run against a real Logic 13 project. Other versions may name their menus or dialogs differently. If something doesn't match, the command stops and says what it couldn't find, without changing anything else.
+- **Tested in Logic Pro 13.** The track color and stack commands in this table were exercised on a real Logic 13 project. Menu and dialog names can differ across versions.
 - **Show the Mixer.** Logic 13 only accepts track selection from the Mixer, so keep the Mixer open in the main window (press X in Logic). If selection still fails, select the tracks yourself and pass `use_selection: true`.
 - **Logic comes to the front.** Logic greys out its color and stack commands while it's in the background, so these commands bring it forward. Picking a color and opening or closing a stack use a real mouse click, because Logic ignores Accessibility presses on those controls. The pointer goes back where it was.
-- **Close Logic's dialogs first.** The first MIDI command creates virtual ports. If Logic asks about a port change, use \`logic_system dialog_state\` to read the prompt and \`dialog_respond\` with the exact button title to answer it.
+- **Close Logic's dialogs first.** The first MIDI command creates virtual ports. If Logic asks about a port change, use `logic_system dialog_state` to read the prompt and `dialog_respond` with the exact button title to answer it.
 
 ### Compared with other ways to organize Logic
 

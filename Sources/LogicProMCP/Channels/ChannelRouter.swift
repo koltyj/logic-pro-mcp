@@ -17,11 +17,11 @@ actor ChannelRouter {
     /// Static routing table: operation → ordered list of channels to try.
     /// Operations are prefixed by category (e.g., "transport.play", "track.mute").
     private static let routingTable: [String: [ChannelID]] = [
-        // Transport — MMC via CoreMIDI, fallback to keyboard, then AppleScript
-        "transport.play":             [.accessibility, .cgEvent],
-        "transport.stop":             [.accessibility, .cgEvent],
-        "transport.record":           [.accessibility, .cgEvent],
-        "transport.pause":            [.cgEvent, .coreMIDI],
+        // Transport
+        "transport.play":             [.accessibility, .coreMIDI],
+        "transport.stop":             [.accessibility, .coreMIDI],
+        "transport.record":           [.accessibility, .coreMIDI],
+        "transport.pause":            [.coreMIDI],
         "transport.rewind":           [.cgEvent, .coreMIDI],
         "transport.fast_forward":     [.cgEvent, .coreMIDI],
         "transport.toggle_count_in": [.accessibility],
@@ -129,7 +129,7 @@ actor ChannelRouter {
 
         // Views — keyboard toggle
         "view.toggle_mixer":          [.accessibility, .cgEvent],
-        "view.toggle_piano_roll":     [.accessibility, .cgEvent],
+        "view.toggle_piano_roll":     [.cgEvent],
         "view.toggle_score_editor":   [.cgEvent, .accessibility],
         "view.toggle_step_editor":    [.cgEvent, .accessibility],
         "view.toggle_library":        [.accessibility, .cgEvent],

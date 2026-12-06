@@ -41,10 +41,6 @@ actor CGEventChannel: Channel {
     /// Key codes: https://developer.apple.com/documentation/coregraphics/cgkeycode
     private static let keyMap: [String: Shortcut] = [
         // Transport
-        "transport.play":             .key(49),         // Space
-        "transport.stop":             .key(49),         // Space (toggles)
-        "transport.record":           .key(15),         // R
-        "transport.pause":            .key(49),         // Space
         "transport.rewind":           .key(123),        // Left arrow
         "transport.fast_forward":     .key(124),        // Right arrow
         "transport.toggle_cycle":     .key(8),          // C

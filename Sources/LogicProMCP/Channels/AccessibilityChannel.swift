@@ -49,7 +49,7 @@ actor AccessibilityChannel: Channel {
                 _ = try await NSWorkspace.shared.open([target], withApplicationAt: app, configuration: .init())
             } catch { return .terminal("Could not open \(path): \(error.localizedDescription)") }
             let result = await AXHelpers.poll(seconds: running ? 15 : 45) { () -> ChannelResult? in
-                if Self.activeProject()?.standardizedFileURL == target { return .success("Opened \(path)") }
+                if Self.activeProject()?.path == target.resolvingSymlinksInPath().path { return .success("Opened \(path)") }
                 if case .open(let dialog) = AXLogicProElements.dialogScan() {
                     return .terminal("Opening \(path) needs a response: \(AXLogicProElements.describeDialog(dialog))")
                 }
@@ -121,8 +121,6 @@ actor AccessibilityChannel: Channel {
             return await transportButton("Inspector")
         case "view.toggle_library":
             return await transportButton("Library")
-        case "view.toggle_piano_roll":
-            return await transportButton("Editors")
         case "track.create_audio":
             return await changeTrackCount(menuPath: ["Track", "New Audio Track"], delta: 1)
         case "track.create_instrument":
@@ -224,17 +222,24 @@ actor AccessibilityChannel: Channel {
                 return .error("Cannot identify the active project and its File menu command")
             }
             let before = Self.lastProjectWrite(project)
-            AXHelpers.performAction(item, kAXPressAction)
+            if operation == "project.save", (AXHelpers.getAttribute(main, kAXEditedAttribute) as Bool?) == false {
+                return .success("Already saved \(project.path)")
+            }
+            guard AXHelpers.performAction(item, kAXPressAction) else { return .error("Logic did not accept the File menu command") }
             let outcome = await AXHelpers.poll(seconds: 5) { () -> ChannelResult? in
                 if case .open(let dialog) = AXLogicProElements.dialogScan() {
                     return .terminal("Logic needs a response: \(AXLogicProElements.describeDialog(dialog))")
                 }
                 if operation == "project.save" {
+                    if AXLogicProElements.documentURL(of: main)?.path == project.path,
+                       (AXHelpers.getAttribute(main, kAXEditedAttribute) as Bool?) == false {
+                        return .success("Saved \(project.path)")
+                    }
                     if let after = Self.lastProjectWrite(project), after != before { return .success("Saved \(project.path)") }
                 } else if let app = AXLogicProElements.appRoot(),
                           let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute),
                           !windows.contains(where: { CFEqual($0, main) }),
-                          !windows.contains(where: { (AXHelpers.getAttribute($0, kAXDocumentAttribute) as String?) == project.absoluteString }) {
+                          !windows.contains(where: { AXLogicProElements.documentURL(of: $0)?.path == project.path }) {
                     return .success("Closed \(project.path)")
                 }
                 return nil
@@ -1392,9 +1397,7 @@ actor AccessibilityChannel: Channel {
     }
 
     private static func activeProject() -> URL? {
-        guard let main = AXLogicProElements.mainWindow(),
-              let document: String = AXHelpers.getAttribute(main, kAXDocumentAttribute) else { return nil }
-        return URL(string: document)
+        AXLogicProElements.mainWindow().flatMap(AXLogicProElements.documentURL)
     }
 
     private func pressEditMenuItem(prefix: String) -> ChannelResult {

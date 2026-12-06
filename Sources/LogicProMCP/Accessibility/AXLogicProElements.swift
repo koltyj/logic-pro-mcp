@@ -49,6 +49,12 @@ enum AXLogicProElements {
         AXHelpers.getSubrole(window) == (kAXStandardWindowSubrole as String)
     }
 
+    static func documentURL(of window: AXUIElement) -> URL? {
+        guard let document: String = AXHelpers.getAttribute(window, kAXDocumentAttribute),
+              let url = URL(string: document), url.isFileURL else { return nil }
+        return url.standardizedFileURL.resolvingSymlinksInPath()
+    }
+
     // MARK: - Transport
 
     /// Find the transport bar area (toolbar/group containing play, stop, record, etc.)

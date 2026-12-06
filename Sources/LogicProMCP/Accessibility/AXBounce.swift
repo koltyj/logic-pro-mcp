@@ -189,7 +189,8 @@ enum AXBounce {
         case .failure(let error): return .error(error.message)
         }
         do {
-            let path = try await run(request)
+            guard let projectPath = params["project_path"] else { throw BounceError("Missing project identity") }
+            let path = try await run(request, projectPath: projectPath)
             let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
             let json: [String: Any] = ["path": path, "bytes": size]
             let data = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys, .withoutEscapingSlashes])
@@ -201,7 +202,7 @@ enum AXBounce {
         }
     }
 
-    static func run(_ request: BounceRequest) async throws -> String {
+    static func run(_ request: BounceRequest, projectPath: String) async throws -> String {
         guard let pid = ProcessUtils.logicProPID() else { throw BounceError("Logic Pro is not running") }
         let app = AXHelpers.axApp(pid: pid)
         if let problem = request.preflight() {
@@ -246,7 +247,7 @@ enum AXBounce {
                 throw BounceError("cannot find the save panel's Bounce button")
             }
             guard AXHelpers.performAction(save, kAXPressAction) else { throw BounceError("Could not confirm Save") }
-            let path = try await waitForOutput(request: staged, app: app)
+            let path = try await waitForOutput(request: staged, app: app, projectPath: projectPath)
             do {
                 try request.publish(staged: path)
             } catch {
@@ -405,7 +406,7 @@ enum AXBounce {
 
     /// Wait until the bounced file exists, has stopped growing, and Logic's
     /// progress window is gone (the main window has focus again).
-    static func waitForOutput(request: BounceRequest, app: AXUIElement) async throws -> String {
+    static func waitForOutput(request: BounceRequest, app: AXUIElement, projectPath: String) async throws -> String {
         let deadline = Date().addingTimeInterval(request.timeoutSeconds)
         var lastSize: Int64 = -1
         var stableSince: Date?
@@ -419,20 +420,20 @@ enum AXBounce {
                 stableSince = nil
             }
             lastSize = size
-            if let stableSince, Date().timeIntervalSince(stableSince) >= 1.5, mainWindowFocused(app) {
+            if let stableSince, Date().timeIntervalSince(stableSince) >= 1.5, projectWindowRestored(app, projectPath: projectPath) {
                 return path
             }
         }
         throw BounceError("timed out after \(Int(request.timeoutSeconds))s waiting for \(request.outputPath)")
     }
 
-    static func mainWindowFocused(_ app: AXUIElement) -> Bool {
-        guard let focused: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute),
-              let main: AXUIElement = AXHelpers.getAttribute(app, kAXMainWindowAttribute) else { return false }
-        guard CFEqual(focused, main),
-              (AXHelpers.getAttribute(main, kAXSubroleAttribute) as String?) == kAXStandardWindowSubrole,
-              let document: String = AXHelpers.getAttribute(main, kAXDocumentAttribute),
-              URL(string: document)?.isFileURL == true else { return false }
+    static func projectWindowRestored(_ app: AXUIElement, projectPath: String) -> Bool {
+        guard case .clear = AXLogicProElements.dialogScan(),
+              let main = AXLogicProElements.mainWindow(),
+              AXLogicProElements.documentURL(of: main)?.path == projectPath else { return false }
+        if let focused: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute) {
+            return CFEqual(focused, main)
+        }
         return true
     }
 

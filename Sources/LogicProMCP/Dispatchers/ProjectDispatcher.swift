@@ -54,7 +54,7 @@ struct ProjectDispatcher {
                 let result = await router.route(operation: "project.bounce")
                 return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
             }
-            let exportParams = bounceParams(params)
+            var exportParams = bounceParams(params)
             guard exportParams.count == params.count else {
                 return CallTool.Result(content: [.text("Unknown bounce parameter or invalid parameter type")], isError: true)
             }
@@ -67,6 +67,10 @@ struct ProjectDispatcher {
                     return CallTool.Result(content: [.text(problem.message)], isError: true)
                 }
             }
+            guard let project = AXLogicProElements.mainWindow().flatMap(AXLogicProElements.documentURL) else {
+                return CallTool.Result(content: [.text("Cannot identify the project to bounce")], isError: true)
+            }
+            exportParams["project_path"] = project.path
             let opened = await router.route(operation: "project.bounce")
             guard opened.isSuccess else {
                 return CallTool.Result(content: [.text(opened.message)], isError: true)
