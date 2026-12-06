@@ -298,9 +298,11 @@ enum AXBounce {
         // Show the PCM settings.
         AXHelpers.setAttribute(rows[0], kAXSelectedAttribute, kCFBooleanTrue)
 
-        let popups = AXHelpers.findAllDescendants(of: dialog, role: kAXPopUpButtonRole, maxDepth: 4)
-        func popup(_ kind: BouncePopupKind) -> AXUIElement? {
-            popups.first { BouncePopupKind.classify(value: AXHelpers.getValue($0) as? String) == kind }
+        func popup(_ kind: BouncePopupKind) async -> AXUIElement? {
+            await AXHelpers.poll(seconds: 2) {
+                AXHelpers.findAllDescendants(of: dialog, role: kAXPopUpButtonRole, maxDepth: 4)
+                    .first { BouncePopupKind.classify(value: AXHelpers.getValue($0) as? String) == kind }
+            }
         }
 
         try await select(.fileType, on: popup(.fileType), request: request)
@@ -313,12 +315,19 @@ enum AXBounce {
         let current = AXHelpers.getValue(popup) as? String ?? ""
         if BouncePopupKind.title(current, matches: kind, request: request) { return }
 
-        AXHelpers.performAction(popup, kAXPressAction)
-        // The menu is built after the press returns; wait for its items.
-        let items = await AXHelpers.poll(seconds: 2) { () -> [AXUIElement]? in
-            let found = AXHelpers.findAllDescendants(of: popup, role: kAXMenuItemRole, maxDepth: 3)
-            return found.isEmpty ? nil : found
-        } ?? []
+        var items: [AXUIElement] = []
+        for _ in 0..<2 {
+            if AXHelpers.findChild(of: popup, role: kAXMenuRole) == nil {
+                guard AXHelpers.performAction(popup, kAXPressAction) else { throw BounceError("cannot open the \(kind) menu") }
+            }
+            if let options = await AXHelpers.poll(seconds: 2, { () -> [AXUIElement]? in
+                let found = AXHelpers.findAllDescendants(of: popup, role: kAXMenuItemRole, maxDepth: 3)
+                return found.isEmpty ? nil : found
+            }) {
+                items = options
+                break
+            }
+        }
         guard let item = items.first(where: {
             BouncePopupKind.title(AXHelpers.getTitle($0) ?? "", matches: kind, request: request)
         }) else {
@@ -326,11 +335,11 @@ enum AXBounce {
             let titles = items.compactMap { AXHelpers.getTitle($0) }.filter { !$0.isEmpty }
             throw BounceError("no \(kind) option matches the request (options: \(titles.joined(separator: ", ")))")
         }
-        AXHelpers.performAction(item, kAXPressAction)
+        guard AXHelpers.performAction(item, kAXPressAction) else { throw BounceError("cannot select the requested \(kind)") }
         // The popup's AXValue updates asynchronously after the menu closes.
         let settled = await AXHelpers.poll(seconds: 2) { () -> Bool? in
             let value = AXHelpers.getValue(popup) as? String ?? ""
-            return BouncePopupKind.title(value, matches: kind, request: request) ? true : nil
+            return BouncePopupKind.title(value, matches: kind, request: request) && AXHelpers.findChild(of: popup, role: kAXMenuRole) == nil ? true : nil
         }
         guard settled != nil else {
             let after = AXHelpers.getValue(popup) as? String ?? ""

@@ -186,7 +186,10 @@ actor AccessibilityChannel: Channel {
             guard let after = await readMarkers(), after.count == before.count + 1 else {
                 return .terminal("Logic did not confirm one new marker")
             }
-            return .success("Created a marker at the playhead. Logic supplies its name.")
+            let positions = Set(before.map(\.position))
+            let added = after.filter { !positions.contains($0.position) }
+            if added.count == 1 { return encodeResult(added[0]) }
+            return .success("Logic confirmed one new marker. Read get_markers for its position.")
 
         case "nav.get_markers":
             guard let markers = await readMarkers() else { return .error("Could not read the full Marker List") }
@@ -1340,18 +1343,27 @@ actor AccessibilityChannel: Channel {
         guard let index = params["track"].flatMap(Int.init), let value = params["value"].flatMap(Double.init),
               let header = AXLogicProElements.findTrackHeader(at: index) else { return .error("Cannot find the requested track") }
         let sliders = AXHelpers.findAllDescendants(of: header, role: kAXSliderRole, maxDepth: 2)
-        let slider = sliders.first { element in
+        var slider = sliders.first { element in
             switch target {
             case .volume: return AXHelpers.getDescription(element) == "Volume" || AXLabels.volumeFader.matches(AXHelpers.getDescription(element))
             case .pan: return AXLabels.pan.matches(AXHelpers.getDescription(element)) ||
                 ((AXHelpers.getAttribute(element, kAXHelpAttribute) as String?) ?? "").hasPrefix("Pan")
             }
         }
+        if slider == nil, let (_, strips) = Self.alignedMixerStrips(AXLogicProElements.allTrackHeaders()), strips.indices.contains(index) {
+            let label = target == .volume ? AXLabels.volumeFader : AXLabels.pan
+            slider = AXLogicProElements.stripControl(strips[index], role: kAXSliderRole, description: label)
+        }
         guard let slider, let range = AXValueExtractors.extractSliderRange(slider),
               range.max > range.min else { return .error("Cannot read the \(target) slider range for track \(index)") }
         let fraction = target == .volume ? value : (value + 1) / 2
         guard (0...1).contains(fraction) else { return .terminal("Value is outside the \(target) range") }
-        let raw = range.min + fraction * (range.max - range.min)
+        let raw: Double
+        if target == .pan, range.min < 0, range.max > 0 {
+            raw = value * (value < 0 ? -range.min : range.max)
+        } else {
+            raw = range.min + fraction * (range.max - range.min)
+        }
         let expected = range.max - range.min > 2 ? raw.rounded() : raw
         guard await setSlider(slider, to: expected) else { return .terminal("Could not confirm \(target) on track \(index)") }
         return .success("{\"track\":\(index),\"\(target)\":\(value),\"raw\":\(expected)}")

@@ -155,6 +155,7 @@ enum AXLogicProElements {
         guard let app = appRoot() else { return ProcessUtils.isLogicProRunning ? .unreadable : .clear }
         guard let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) else { return .unreadable }
         for window in windows {
+            if AXHelpers.getRole(window) == kAXHelpTagRole { continue }
             guard let subrole: String = AXHelpers.getAttribute(window, kAXSubroleAttribute) else { return .unreadable }
             if subrole == kAXDialogSubrole || subrole == kAXSystemDialogSubrole ||
                 (AXHelpers.getAttribute(window, kAXModalAttribute) as Bool?) == true { return .open(window) }

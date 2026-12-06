@@ -207,7 +207,7 @@ public enum LogicProTools {
         description: """
             Change what the open Logic Pro project shows: toggle_view shows or hides the mixer, \
             piano roll, score, step editor, library, inspector or automation; zoom_to_fit fits the \
-            whole project in the window; create_marker adds a marker at the playhead. To move the \
+            whole project in the window; create_marker adds a marker using Logic’s current snap setting. To move the \
             playhead, use logic_transport goto_position.
             """,
         inputSchema: schema(

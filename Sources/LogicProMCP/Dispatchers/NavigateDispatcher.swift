@@ -27,7 +27,7 @@ struct NavigateDispatcher {
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "create_marker":
-            if params["name"] != nil { return CallTool.Result(content: [.text("Logic supplies the marker name. Omit name to create it at the playhead.")], isError: true) }
+            if params["name"] != nil { return CallTool.Result(content: [.text("Logic supplies the marker name. Omit name to create the marker.")], isError: true) }
             let result = await router.route(
                 operation: "nav.create_marker"
             )
