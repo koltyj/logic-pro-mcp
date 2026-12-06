@@ -55,6 +55,9 @@ struct ProjectDispatcher {
                 return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
             }
             let exportParams = bounceParams(params)
+            guard exportParams.count == params.count else {
+                return CallTool.Result(content: [.text("Unknown bounce parameter or invalid parameter type")], isError: true)
+            }
             // Validate before touching Logic, so a bad call never opens the dialog.
             switch BounceRequest.parse(exportParams) {
             case .failure(let error):

@@ -47,30 +47,15 @@ struct TrackDispatcher {
             let result = await router.route(operation: "track.create_drummer")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
-        case "delete":
-            if let index = params["index"]?.intValue {
-                let result = await router.route(
-                    operation: "track.select",
-                    params: ["index": String(index)]
-                )
-                guard result.isSuccess else {
-                    return CallTool.Result(content: [.text(result.message)], isError: true)
+        case "delete", "duplicate":
+            var target: [String: String] = [:]
+            if params["index"] != nil {
+                switch InputValidation.int(params, keys: ["index"], range: 0...999_999, label: "index") {
+                case .failure(let message): return error(message)
+                case .success(let index): target["index"] = String(index)
                 }
             }
-            let result = await router.route(operation: "track.delete")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
-        case "duplicate":
-            if let index = params["index"]?.intValue {
-                let selectResult = await router.route(
-                    operation: "track.select",
-                    params: ["index": String(index)]
-                )
-                guard selectResult.isSuccess else {
-                    return CallTool.Result(content: [.text(selectResult.message)], isError: true)
-                }
-            }
-            let result = await router.route(operation: "track.duplicate")
+            let result = await router.route(operation: "track." + command, params: target)
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "rename":

@@ -25,7 +25,7 @@ enum AXLogicProElements {
     /// server, so fall back rather than give up.
     static func mainWindow() -> AXUIElement? {
         guard let app = appRoot() else { return nil }
-        if let main: AXUIElement = AXHelpers.getAttribute(app, kAXMainWindowAttribute) {
+        if let main: AXUIElement = AXHelpers.getAttribute(app, kAXMainWindowAttribute), isProjectWindow(main) {
             return main
         }
         // The focused window only counts if it is a project window. Logic Pro
@@ -38,10 +38,9 @@ enum AXLogicProElements {
            isProjectWindow(focused) {
             return focused
         }
-        // Last resort: the first ordinary window. With several projects open it
-        // may pick the wrong one, which is still better than reaching nothing.
         let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
-        return windows.first(where: isProjectWindow)
+        let candidates = windows.filter(isProjectWindow)
+        return candidates.count == 1 ? candidates[0] : nil
     }
 
     /// Whether a window can hold the Control Bar and the track area.
@@ -349,7 +348,8 @@ enum AXLogicProElements {
                 hidden += 1
                 continue
             }
-            found.append((name, AXHelpers.getPosition(child).map { Double($0.y) } ?? Double(found.count), bypass))
+            guard let point = AXHelpers.getPosition(child) else { hidden += 1; continue }
+            found.append((name, Double(point.y), bypass))
         }
         // AX child order runs bottom-up in Logic Pro 12; screen order is what users see.
         let ordered = found.enumerated()

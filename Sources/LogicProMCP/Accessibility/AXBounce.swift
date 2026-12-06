@@ -147,7 +147,7 @@ enum BouncePopupKind: Equatable {
             return .fileType
         }
         if value.range(of: "kHz", options: .caseInsensitive) != nil { return .sampleRate }
-        if let number = leadingNumber(value), [8, 16, 20, 24, 32].contains(Int(number)) {
+        if let number = leadingNumber(value), [8.0, 16.0, 20.0, 24.0, 32.0].contains(number) {
             return .bitDepth
         }
         return .other
@@ -160,7 +160,7 @@ enum BouncePopupKind: Equatable {
             return title.caseInsensitiveCompare(request.fileType.popupTitle) == .orderedSame
         case .bitDepth:
             guard let depth = request.bitDepth, let number = leadingNumber(title) else { return false }
-            return Int(number) == depth && number == number.rounded()
+            return number == Double(depth)
         case .sampleRate:
             guard let rate = request.sampleRate, let number = leadingNumber(title),
                   title.range(of: "kHz", options: .caseInsensitive) != nil else { return false }
@@ -429,7 +429,11 @@ enum AXBounce {
     static func mainWindowFocused(_ app: AXUIElement) -> Bool {
         guard let focused: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute),
               let main: AXUIElement = AXHelpers.getAttribute(app, kAXMainWindowAttribute) else { return false }
-        return CFEqual(focused, main)
+        guard CFEqual(focused, main),
+              (AXHelpers.getAttribute(main, kAXSubroleAttribute) as String?) == kAXStandardWindowSubrole,
+              let document: String = AXHelpers.getAttribute(main, kAXDocumentAttribute),
+              URL(string: document)?.isFileURL == true else { return false }
+        return true
     }
 
     static func focusedTitle(_ app: AXUIElement) -> String {

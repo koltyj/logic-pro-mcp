@@ -206,7 +206,8 @@ actor ChannelRouter {
             return .success("No channel required for \(operation)")
         }
 
-        if !operation.contains(".get_"), !operation.hasPrefix("dialog."), operation != "plugin.list",
+        let needsWindow = operation == "nav.get_markers" || !operation.contains(".get_")
+        if needsWindow, !operation.hasPrefix("dialog."), operation != "plugin.list",
            operation != "midi.list_ports", operation != "project.bounce_export",
            let reason = dialogBlocker?() { return .error(reason) }
 

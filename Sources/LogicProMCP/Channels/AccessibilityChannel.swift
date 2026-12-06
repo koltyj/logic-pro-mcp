@@ -130,9 +130,9 @@ actor AccessibilityChannel: Channel {
         case "track.create_external_midi":
             return await changeTrackCount(menuPath: ["Track", "New External MIDI Track"], delta: 1)
         case "track.duplicate":
-            return await changeTrackCount(menuPath: ["Track", "Other", "New Track With Duplicate Settings"], delta: 1)
+            return await changeTrackCount(menuPath: ["Track", "Other", "New Track With Duplicate Settings"], delta: 1, selection: params["index"].flatMap(Int.init), needsSelection: true)
         case "track.delete":
-            return await changeTrackCount(menuPath: ["Track", "Delete Track"], delta: -1)
+            return await changeTrackCount(menuPath: ["Track", "Delete Track"], delta: -1, selection: params["index"].flatMap(Int.init), needsSelection: true)
         case "track.select":
             return await selectTrack(params: params)
         case "track.set_mute":
@@ -300,11 +300,18 @@ actor AccessibilityChannel: Channel {
         return encodeResult(state)
     }
 
-    private func changeTrackCount(menuPath: [String], delta: Int) async -> ChannelResult {
+    private func changeTrackCount(menuPath: [String], delta: Int, selection: Int? = nil, needsSelection: Bool = false) async -> ChannelResult {
         func count() -> Int? {
             guard let list = AXLogicProElements.getTrackHeaders(),
                   let rows: [AXUIElement] = AXHelpers.getAttribute(list, kAXChildrenAttribute) else { return nil }
             return rows.count
+        }
+        if let selection, let failure = await selectTracks([selection]) { return .error(failure) }
+        if needsSelection {
+            let rows = Self.selectedRows()
+            guard rows.count == 1, selection == nil || selection == rows.first else {
+                return .terminal("Select exactly the requested track before deleting or duplicating it")
+            }
         }
         guard let before = count(), before + delta >= 0,
               let item = AXLogicProElements.menuItem(path: menuPath) else {
@@ -662,7 +669,7 @@ actor AccessibilityChannel: Channel {
         if let app = AXLogicProElements.appRoot() {
             let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
             if windows.contains(where: { AXHelpers.getAttribute($0, kAXModalAttribute) == true }) {
-                return "Logic is showing a dialog (for example \"Number of MIDI ports changed\" after this server starts). Close it in Logic, then try again."
+                return "Logic is showing a dialog (for example \"Number of MIDI ports changed\" after the first MIDI command). Close it in Logic, then try again."
             }
         }
         guard let rail = AXLogicProElements.getTrackHeaders() else {
@@ -1245,15 +1252,16 @@ actor AccessibilityChannel: Channel {
             eqEnabled: AXLabels.onState.matches(
                 eqButton.flatMap { AXHelpers.getAttribute($0, kAXValueAttribute) }
             ),
-            plugins: AXLogicProElements.pluginSlots(in: strip).slots.map(Self.pluginState)
+            plugins: AXLogicProElements.pluginSlots(in: strip).slots.compactMap(Self.pluginState)
         )
     }
 
-    private static func pluginState(_ slot: AXLogicProElements.PluginSlot) -> PluginSlotState {
-        PluginSlotState(
+    private static func pluginState(_ slot: AXLogicProElements.PluginSlot) -> PluginSlotState? {
+        guard let bypassed = AXValueExtractors.extractCheckboxState(slot.bypassCheckbox) else { return nil }
+        return PluginSlotState(
             index: slot.index,
             name: slot.name,
-            isBypassed: AXValueExtractors.extractCheckboxState(slot.bypassCheckbox) ?? false
+            isBypassed: bypassed
         )
     }
 
@@ -1263,17 +1271,18 @@ actor AccessibilityChannel: Channel {
         guard let indexStr = params["track_index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'track_index' parameter")
         }
-        guard AXLogicProElements.getMixerArea() != nil else {
-            return .error("Cannot locate mixer — open the Mixer window (X) first")
+        let headers = AXLogicProElements.allTrackHeaders()
+        guard headers.indices.contains(index), let (_, strips) = Self.alignedMixerStrips(headers) else {
+            return .error("Show the Mixer in Tracks mode so its strips can be matched to track \(index)")
         }
-        guard let strip = AXLogicProElements.mixerStrip(at: index) else {
-            return .error("Channel strip index \(index) out of range")
-        }
+        let strip = strips[index]
         let found = AXLogicProElements.pluginSlots(in: strip)
-        if found.slots.isEmpty && found.hiddenCount > 0 {
+        if found.hiddenCount > 0 {
             return .error(Self.hiddenSlotsMessage(index: index, count: found.hiddenCount))
         }
-        return encodeResult(found.slots.map(Self.pluginState))
+        let plugins = found.slots.compactMap(Self.pluginState)
+        guard plugins.count == found.slots.count else { return .error("Cannot read every insert bypass state") }
+        return encodeResult(plugins)
     }
 
     private static func hiddenSlotsMessage(index: Int, count: Int) -> String {
@@ -1292,14 +1301,13 @@ actor AccessibilityChannel: Channel {
         guard let desired = params["bypassed"].flatMap(Bool.init) else {
             return .error("Missing or invalid 'bypassed' parameter")
         }
-        guard AXLogicProElements.getMixerArea() != nil else {
-            return .error("Cannot locate mixer — open the Mixer window (X) first")
+        let headers = AXLogicProElements.allTrackHeaders()
+        guard headers.indices.contains(index), let (_, strips) = Self.alignedMixerStrips(headers) else {
+            return .error("Show the Mixer in Tracks mode so its strips can be matched to track \(index)")
         }
-        guard let strip = AXLogicProElements.mixerStrip(at: index) else {
-            return .error("Channel strip index \(index) out of range")
-        }
+        let strip = strips[index]
         let found = AXLogicProElements.pluginSlots(in: strip)
-        if found.slots.isEmpty && found.hiddenCount > 0 {
+        if found.hiddenCount > 0 {
             return .error(Self.hiddenSlotsMessage(index: index, count: found.hiddenCount))
         }
         let slots = found.slots
