@@ -39,34 +39,23 @@ struct TrackDispatcher {
             let result = await router.route(operation: "track.create_instrument")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
+        case "create_external_midi":
+            let result = await router.route(operation: "track.create_external_midi")
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
         case "create_drummer":
             let result = await router.route(operation: "track.create_drummer")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
-        case "delete":
-            if let index = params["index"]?.intValue {
-                let result = await router.route(
-                    operation: "track.select",
-                    params: ["index": String(index)]
-                )
-                guard result.isSuccess else {
-                    return CallTool.Result(content: [.text(result.message)], isError: true)
+        case "delete", "duplicate":
+            var target: [String: String] = [:]
+            if params["index"] != nil {
+                switch InputValidation.int(params, keys: ["index"], range: 0...999_999, label: "index") {
+                case .failure(let message): return error(message)
+                case .success(let index): target["index"] = String(index)
                 }
             }
-            let result = await router.route(operation: "track.delete")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
-        case "duplicate":
-            if let index = params["index"]?.intValue {
-                let selectResult = await router.route(
-                    operation: "track.select",
-                    params: ["index": String(index)]
-                )
-                guard selectResult.isSuccess else {
-                    return CallTool.Result(content: [.text(selectResult.message)], isError: true)
-                }
-            }
-            let result = await router.route(operation: "track.duplicate")
+            let result = await router.route(operation: "track." + command, params: target)
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "rename":
@@ -99,6 +88,14 @@ struct TrackDispatcher {
                 operation: "track.set_solo",
                 params: ["index": String(index), "soloed": String(enabled)]
             )
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
+        case "input_monitoring":
+            guard let index = params["index"]?.intValue, index >= 0,
+                  let enabled = params["enabled"]?.boolValue else {
+                return error("input_monitoring requires a nonnegative index and enabled boolean")
+            }
+            let result = await router.route(operation: "track.set_input_monitoring", params: ["index": String(index), "enabled": String(enabled)])
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "arm":
@@ -185,7 +182,7 @@ struct TrackDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
+                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, create_external_midi, input_monitoring, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
                 isError: true
             )
         }
@@ -232,8 +229,7 @@ struct TrackDispatcher {
         guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(result.message.utf8)) else {
             return .failure("Could not read the track list")
         }
-        await cache.updateTracks(tracks)
-        return .success(await cache.getTracks())
+        return .success(await cache.updateTracks(tracks))
     }
 
     /// Logic has no command that moves a track into or out of a stack, so this

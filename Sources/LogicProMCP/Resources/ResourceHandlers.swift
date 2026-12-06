@@ -16,16 +16,16 @@ struct ResourceHandlers {
         if uri.hasPrefix("logic://tracks/") {
             let indexStr = String(uri.dropFirst("logic://tracks/".count))
             if let index = Int(indexStr) {
-                return try await readTrack(at: index, cache: cache, uri: uri)
+                return try await readTracks(cache: cache, router: router, uri: uri, index: index)
             }
         }
 
         switch uri {
         case "logic://transport/state":
-            return try await readTransportState(cache: cache, uri: uri)
+            return try await readTransportState(cache: cache, router: router, uri: uri)
 
         case "logic://tracks":
-            return try await readTracks(cache: cache, uri: uri)
+            return try await readTracks(cache: cache, router: router, uri: uri)
 
         case "logic://mixer":
             return try await readMixer(cache: cache, uri: uri)
@@ -46,30 +46,34 @@ struct ResourceHandlers {
 
     // MARK: - Individual resource handlers
 
-    private static func readTransportState(cache: StateCache, uri: String) async throws -> ReadResource.Result {
+    private static func readTransportState(cache: StateCache, router: ChannelRouter, uri: String) async throws -> ReadResource.Result {
         let state = await cache.getTransport()
-        let json = encodeJSON(state)
-        return ReadResource.Result(
-            contents: [.text(json, uri: uri, mimeType: "application/json")]
-        )
-    }
-
-    private static func readTracks(cache: StateCache, uri: String) async throws -> ReadResource.Result {
-        let tracks = await cache.getTracks()
-        let json = encodeJSON(tracks)
-        return ReadResource.Result(
-            contents: [.text(json, uri: uri, mimeType: "application/json")]
-        )
-    }
-
-    private static func readTrack(at index: Int, cache: StateCache, uri: String) async throws -> ReadResource.Result {
-        if let track = await cache.getTrack(at: index) {
-            let json = encodeJSON(track)
-            return ReadResource.Result(
-                contents: [.text(json, uri: uri, mimeType: "application/json")]
-            )
+        let json: String
+        if state.lastUpdated == .distantPast {
+            let result = await router.route(operation: "transport.get_state")
+            guard case .success(let measured) = result else {
+                throw MCPError.internalError("Transport has not been read from Logic: \(result.message)")
+            }
+            json = measured
+        } else {
+            json = encodeJSON(state)
         }
-        throw MCPError.invalidParams("No track at index \(index)")
+        return ReadResource.Result(
+            contents: [.text(json, uri: uri, mimeType: "application/json")]
+        )
+    }
+
+    private static func readTracks(cache: StateCache, router: ChannelRouter, uri: String, index: Int? = nil) async throws -> ReadResource.Result {
+        switch await TrackDispatcher.refreshTracks(router: router, cache: cache) {
+        case .failure(let reason):
+            throw MCPError.internalError(reason)
+        case .success(let tracks):
+            if let index {
+                guard tracks.indices.contains(index) else { throw MCPError.invalidParams("No track at index \(index)") }
+                return .init(contents: [.text(encodeJSON(tracks[index]), uri: uri, mimeType: "application/json")])
+            }
+            return .init(contents: [.text(encodeJSON(tracks), uri: uri, mimeType: "application/json")])
+        }
     }
 
     private static func readMixer(cache: StateCache, uri: String) async throws -> ReadResource.Result {

@@ -28,7 +28,7 @@ actor LogicProServer {
             )
         )
 
-        self.router = ChannelRouter()
+        self.router = ChannelRouter(dialogBlocker: AXLogicProElements.dialogBlocker)
         self.cache = StateCache()
 
         // Create channel instances
@@ -87,9 +87,11 @@ actor LogicProServer {
                 }
 
             case "logic_mixer":
-                return await MixerDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                return await trackGate.run(cancelled: cancelled) {
+                    await MixerDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_midi":
                 return await MIDIDispatcher.handle(
@@ -97,14 +99,18 @@ actor LogicProServer {
                 )
 
             case "logic_edit":
-                return await EditDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                return await trackGate.run(cancelled: cancelled) {
+                    await EditDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_navigate":
-                return await NavigateDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                return await trackGate.run(cancelled: cancelled) {
+                    await NavigateDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_project":
                 // Opening or closing a project mid-organize would point its track numbers at other tracks.

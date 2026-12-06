@@ -1,3 +1,4 @@
+import Carbon
 import CoreGraphics
 import Foundation
 
@@ -18,6 +19,10 @@ actor CGEventChannel: Channel {
 
         static func key(_ code: CGKeyCode) -> Shortcut {
             Shortcut(keyCode: code, flags: [])
+        }
+
+        static func keypad(_ code: Int) -> Shortcut {
+            Shortcut(keyCode: CGKeyCode(code), flags: .maskNumericPad)
         }
 
         static func cmd(_ code: CGKeyCode) -> Shortcut {
@@ -41,10 +46,9 @@ actor CGEventChannel: Channel {
     /// Key codes: https://developer.apple.com/documentation/coregraphics/cgkeycode
     private static let keyMap: [String: Shortcut] = [
         // Transport
-        "transport.play":             .key(49),         // Space
-        "transport.stop":             .key(49),         // Space (toggles)
-        "transport.record":           .key(15),         // R
-        "transport.pause":            .key(49),         // Space
+        "transport.play":             .keypad(kVK_ANSI_KeypadEnter),
+        "transport.stop":             .keypad(kVK_ANSI_Keypad0),
+        "transport.pause":            .keypad(kVK_ANSI_KeypadDecimal),
         "transport.rewind":           .key(123),        // Left arrow
         "transport.fast_forward":     .key(124),        // Right arrow
         "transport.toggle_cycle":     .key(8),          // C
@@ -73,6 +77,7 @@ actor CGEventChannel: Channel {
         "project.save":               .cmd(1),          // Cmd+S
         "project.save_as":            .cmdShift(1),     // Cmd+Shift+S
         "project.close":              .cmd(13),         // Cmd+W
+        "project.bounce":             .cmd(11),         // Cmd+B (Bounce Project or Section)
 
         // Track creation
         "track.create_audio":         .cmdOption(0),    // Option+Cmd+A (approximate)
@@ -124,7 +129,7 @@ actor CGEventChannel: Channel {
             do {
                 try await Task.sleep(for: .milliseconds(100))
             } catch {
-                return .error("Cancelled before entering the Go To Position value")
+                return .terminal("Cancelled before entering the Go To Position value")
             }
             // Focus can move during the 100ms wait, and Logic Pro would then
             // discard the remaining events while postKeyEvent still reported
@@ -133,7 +138,7 @@ actor CGEventChannel: Channel {
                 return .error("Could not bring Logic Pro to the front; it would discard the keystroke")
             }
             guard postText(position, pid: pid), postKeyEvent(keyCode: 36, flags: [], pid: pid) else {
-                return .error("Failed to enter Go To Position value")
+                return .terminal("Failed to enter Go To Position value")
             }
             return .unverified("Go To Position was posted for \(position); Logic outcome is not verified")
         }
@@ -146,8 +151,22 @@ actor CGEventChannel: Channel {
             return .error("Could not bring Logic Pro to the front; it would discard the keystroke")
         }
 
+        let playControl = operation == "transport.stop" ? AXLogicProElements.findTransportButton(named: "Play") : nil
+        if playControl.flatMap(AXValueExtractors.extractCheckboxState) == false {
+            return .success("Playback already stopped")
+        }
+        guard !Task.isCancelled, ProcessUtils.isLogicProFrontmost else {
+            return .error("Logic lost focus before the keyboard shortcut could be sent")
+        }
         let sent = postKeyEvent(keyCode: shortcut.keyCode, flags: shortcut.flags, pid: pid)
         if sent {
+            if let playControl {
+                let stopped = await AXHelpers.poll(seconds: 2) {
+                    AXValueExtractors.extractCheckboxState(playControl) == false ? true : nil
+                }
+                return stopped == true ? .success("Playback stopped")
+                    : .terminal("Stop sent, but Logic has not confirmed playback stopped")
+            }
             return .unverified("Keyboard shortcut posted for \(operation); Logic outcome is not verified")
         } else {
             return .error("Failed to post CGEvent for \(operation)")

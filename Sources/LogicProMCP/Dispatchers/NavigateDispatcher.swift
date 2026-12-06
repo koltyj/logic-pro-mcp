@@ -9,11 +9,27 @@ struct NavigateDispatcher {
         cache: StateCache
     ) async -> CallTool.Result {
         switch command {
+        case "get_markers", "goto_marker":
+            let listed = await router.route(operation: "nav.get_markers")
+            if command == "get_markers" || !listed.isSuccess {
+                return CallTool.Result(content: [.text(listed.message)], isError: !listed.isSuccess)
+            }
+            guard let markers = try? JSONDecoder().decode([MarkerState].self, from: Data(listed.message.utf8)) else {
+                return CallTool.Result(content: [.text("Cannot read the Marker List")], isError: true)
+            }
+            let matches = markers.filter { marker in
+                if let index = params["index"]?.intValue { return marker.id == index }
+                return params["name"]?.stringValue.map { marker.name.caseInsensitiveCompare($0) == .orderedSame } == true
+            }
+            guard matches.count == 1 else { return CallTool.Result(content: [.text("Specify a unique marker name or index")], isError: true) }
+            let result = await router.route(operation: "transport.goto_position",
+                                            params: ["position": matches[0].position.replacingOccurrences(of: " ", with: ".")])
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
         case "create_marker":
-            let name = params["name"]?.stringValue ?? "Marker"
+            if params["name"] != nil { return CallTool.Result(content: [.text("Logic supplies the marker name. Omit name to create the marker.")], isError: true) }
             let result = await router.route(
-                operation: "nav.create_marker",
-                params: ["name": name]
+                operation: "nav.create_marker"
             )
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
@@ -43,7 +59,7 @@ struct NavigateDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown navigate command: \(command). Available: toggle_view, zoom_to_fit, create_marker")],
+                content: [.text("Unknown navigate command: \(command). Available: toggle_view, zoom_to_fit, create_marker, get_markers, goto_marker")],
                 isError: true
             )
         }
