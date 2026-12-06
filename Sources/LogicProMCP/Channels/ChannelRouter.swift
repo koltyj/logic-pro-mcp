@@ -18,10 +18,10 @@ actor ChannelRouter {
     /// Operations are prefixed by category (e.g., "transport.play", "track.mute").
     private static let routingTable: [String: [ChannelID]] = [
         // Transport
-        "transport.play":             [.accessibility, .coreMIDI],
-        "transport.stop":             [.accessibility, .coreMIDI],
+        "transport.play":             [.accessibility, .cgEvent],
+        "transport.stop":             [.cgEvent],
         "transport.record":           [.accessibility, .coreMIDI],
-        "transport.pause":            [.coreMIDI],
+        "transport.pause":            [.cgEvent],
         "transport.rewind":           [.cgEvent, .coreMIDI],
         "transport.fast_forward":     [.cgEvent, .coreMIDI],
         "transport.toggle_count_in": [.accessibility],
@@ -116,8 +116,8 @@ actor ChannelRouter {
         "edit.bounce_in_place":       [.cgEvent, .accessibility],
         "edit.normalize":             [.cgEvent, .accessibility],
 
-        // Project — AppleScript for lifecycle, keyboard for save/bounce
-        "project.new":                [.appleScript],
+        // Project
+        "project.new":                [.accessibility],
         "project.open":               [.accessibility],
         "project.save":               [.accessibility],
         "project.save_as":            [.appleScript],

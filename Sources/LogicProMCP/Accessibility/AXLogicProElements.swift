@@ -157,6 +157,11 @@ enum AXLogicProElements {
         for window in windows {
             if AXHelpers.getRole(window) == kAXHelpTagRole { continue }
             guard let subrole: String = AXHelpers.getAttribute(window, kAXSubroleAttribute) else { return .unreadable }
+            if subrole == kAXDialogSubrole,
+               (AXHelpers.getAttribute(window, kAXModalAttribute) as Bool?) != true {
+                let buttons = AXHelpers.findAllDescendants(of: window, role: kAXButtonRole, maxDepth: 5)
+                if buttons.count == 1, AXHelpers.getTitle(buttons[0]) == "WindowSharingSessionButton" { continue }
+            }
             if subrole == kAXDialogSubrole || subrole == kAXSystemDialogSubrole ||
                 (AXHelpers.getAttribute(window, kAXModalAttribute) as Bool?) == true { return .open(window) }
             if let sheet = AXHelpers.findChild(of: window, role: kAXSheetRole) { return .open(sheet) }

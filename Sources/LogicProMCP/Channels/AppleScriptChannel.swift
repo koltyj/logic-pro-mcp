@@ -1,7 +1,7 @@
 import Foundation
 
 /// Channel that controls Logic Pro via AppleScript.
-/// Very narrow scope: app lifecycle operations only (new, open, close project).
+/// Very narrow scope: app lifecycle operations and legacy transport commands.
 /// AppleScript is slow and modal, so it is used only when no better channel exists.
 actor AppleScriptChannel: Channel {
     let id: ChannelID = .appleScript
@@ -16,9 +16,6 @@ actor AppleScriptChannel: Channel {
 
     func execute(operation: String, params: [String: String]) async -> ChannelResult {
         switch operation {
-        case "project.new":
-            return await runScript(newProjectScript())
-
         case "project.open":
             guard let path = params["path"] else {
                 return .error("Missing 'path' parameter for project.open")
@@ -82,20 +79,6 @@ actor AppleScriptChannel: Channel {
     }
 
     // MARK: - Script templates
-
-    private func newProjectScript() -> String {
-        """
-        tell \(ProcessUtils.logicProAppleScriptTarget)
-            activate
-            delay 0.5
-        end tell
-        tell application "System Events"
-            tell (\(ProcessUtils.logicProSystemEventsProcessTarget))
-                click menu item "New..." of menu "File" of menu bar 1
-            end tell
-        end tell
-        """
-    }
 
     private func openProjectScript(path: String) -> String {
         let escaped = escapeAppleScriptString(path)

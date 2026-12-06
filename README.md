@@ -228,7 +228,7 @@ For full command reference: `logic_system("help", {category: "all"})`
 |---------|---------|----------|
 | **CoreMIDI** | <1ms | Transport (MMC), note/CC/sysex sending |
 | **Accessibility** | ~15ms | State reading, UI button clicks, slider values |
-| **CGEvent** | <2ms | Keyboard shortcuts (postToPid, no focus needed) |
+| **CGEvent** | <2ms | Keyboard shortcuts with Logic Pro frontmost |
 | **AppleScript** | ~200ms | App lifecycle only (launch, quit, open file) |
 | **OSC** | <1ms | Mixer control (requires Logic Pro OSC setup) |
 
@@ -254,6 +254,7 @@ Same 100+ operations. 90% less context.
 Logic Pro does not expose a programmatic API. This server works within macOS platform constraints:
 
 - UI element paths may change between Logic Pro versions
+- Keyboard transport uses Logic's factory numeric keypad assignments for Play, Stop, and Pause. Keep these assignments when customizing key commands.
 - Some deep state (automation curves, region MIDI data) is not exposed via Accessibility
 - AX element labels are localized; built-in spellings cover English and Traditional Chinese (see [Localization](#localization))
 - Plugin names come from the channel strip as displayed, so long names are truncated (e.g. `RX 10 Repa`), and inserts are only readable while the strip's insert area is visible

@@ -135,7 +135,7 @@ final class CoreMIDIChannelTests: XCTestCase {
             .first { endpointName($0) == "\(portName)-Out" })
         XCTAssertEqual(MIDIEndpointDispose(source), noErr)
 
-        let result = await channel.execute(operation: "transport.play", params: [:])
+        let result = await channel.execute(operation: "mmc.play", params: [:])
         guard case .unverified = result else {
             await channel.stop()
             return XCTFail("A send accepted by the primary source must remain accepted")

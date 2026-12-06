@@ -34,13 +34,13 @@ actor CoreMIDIChannel: Channel {
         switch operation {
         // MARK: - Transport (MMC)
 
-        case "transport.play", "mmc.play":
+        case "mmc.play":
             return Self.delivery(await engine.sendSysEx(MMCCommands.play()), "MMC play")
 
-        case "transport.stop", "mmc.stop":
+        case "mmc.stop":
             return Self.delivery(await engine.sendSysEx(MMCCommands.stop()), "MMC stop")
 
-        case "transport.pause", "mmc.pause":
+        case "mmc.pause":
             return Self.delivery(await engine.sendSysEx(MMCCommands.pause()), "MMC pause")
 
         case "transport.record", "transport.record_strobe", "mmc.record_strobe":

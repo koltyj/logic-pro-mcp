@@ -67,8 +67,11 @@ struct ProjectDispatcher {
                     return CallTool.Result(content: [.text(problem.message)], isError: true)
                 }
             }
-            guard let project = AXLogicProElements.mainWindow().flatMap(AXLogicProElements.documentURL) else {
+            guard let window = AXLogicProElements.mainWindow() else {
                 return CallTool.Result(content: [.text("Cannot identify the project to bounce")], isError: true)
+            }
+            guard let project = AXLogicProElements.documentURL(of: window) else {
+                return CallTool.Result(content: [.text("Logic has not provided a document path to verify the bounce. Save the project in Logic and retry.")], isError: true)
             }
             exportParams["project_path"] = project.path
             let opened = await router.route(operation: "project.bounce")

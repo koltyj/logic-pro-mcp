@@ -1,3 +1,4 @@
+import Carbon
 import CoreGraphics
 import Foundation
 
@@ -18,6 +19,10 @@ actor CGEventChannel: Channel {
 
         static func key(_ code: CGKeyCode) -> Shortcut {
             Shortcut(keyCode: code, flags: [])
+        }
+
+        static func keypad(_ code: Int) -> Shortcut {
+            Shortcut(keyCode: CGKeyCode(code), flags: .maskNumericPad)
         }
 
         static func cmd(_ code: CGKeyCode) -> Shortcut {
@@ -41,6 +46,9 @@ actor CGEventChannel: Channel {
     /// Key codes: https://developer.apple.com/documentation/coregraphics/cgkeycode
     private static let keyMap: [String: Shortcut] = [
         // Transport
+        "transport.play":             .keypad(kVK_ANSI_KeypadEnter),
+        "transport.stop":             .keypad(kVK_ANSI_Keypad0),
+        "transport.pause":            .keypad(kVK_ANSI_KeypadDecimal),
         "transport.rewind":           .key(123),        // Left arrow
         "transport.fast_forward":     .key(124),        // Right arrow
         "transport.toggle_cycle":     .key(8),          // C
@@ -143,8 +151,22 @@ actor CGEventChannel: Channel {
             return .error("Could not bring Logic Pro to the front; it would discard the keystroke")
         }
 
+        let playControl = operation == "transport.stop" ? AXLogicProElements.findTransportButton(named: "Play") : nil
+        if playControl.flatMap(AXValueExtractors.extractCheckboxState) == false {
+            return .success("Playback already stopped")
+        }
+        guard !Task.isCancelled, ProcessUtils.isLogicProFrontmost else {
+            return .error("Logic lost focus before the keyboard shortcut could be sent")
+        }
         let sent = postKeyEvent(keyCode: shortcut.keyCode, flags: shortcut.flags, pid: pid)
         if sent {
+            if let playControl {
+                let stopped = await AXHelpers.poll(seconds: 2) {
+                    AXValueExtractors.extractCheckboxState(playControl) == false ? true : nil
+                }
+                return stopped == true ? .success("Playback stopped")
+                    : .terminal("Stop sent, but Logic has not confirmed playback stopped")
+            }
             return .unverified("Keyboard shortcut posted for \(operation); Logic outcome is not verified")
         } else {
             return .error("Failed to post CGEvent for \(operation)")

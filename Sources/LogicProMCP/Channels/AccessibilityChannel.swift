@@ -109,8 +109,6 @@ actor AccessibilityChannel: Channel {
         // MARK: - Track mutations
         case "transport.play":
             return await transportButton("Play", desired: true)
-        case "transport.stop":
-            return await stopPlayback()
         case "transport.record":
             return await transportButton("Record", desired: true)
         case "transport.toggle_count_in":
@@ -218,11 +216,39 @@ actor AccessibilityChannel: Channel {
                 }
                 return closed == true ? .success("Answered \(title)") : .terminal("Could not confirm the dialog closed")
             }
+        case "project.new":
+            guard await ProcessUtils.ensureLogicFrontmost(),
+                  let item = ["New", "New…", "New..."].lazy.compactMap({
+                      AXLogicProElements.menuItem(path: ["File", $0])
+                  }).first else {
+                return .error("Could not choose File > New in Logic")
+            }
+            let previous = AXLogicProElements.mainWindow()
+            guard AXHelpers.performAction(item, kAXPressAction) else {
+                return .error("Logic did not accept File > New")
+            }
+            return await AXHelpers.poll(seconds: 5) {
+                if case .open(let dialog) = AXLogicProElements.dialogScan() {
+                    return .terminal("New project needs a response: \(AXLogicProElements.describeDialog(dialog))")
+                }
+                if let window = AXLogicProElements.mainWindow(),
+                   !(previous.map { CFEqual($0, window) } ?? false),
+                   AXLogicProElements.getTrackHeaders() != nil {
+                    return .success("Opened a new project")
+                }
+                return nil
+            } ?? .terminal("Chose File > New, but Logic has not confirmed a new project")
         case "project.close", "project.save":
-            guard let project = Self.activeProject(),
-                  let main = AXLogicProElements.mainWindow(),
-                  let item = AXLogicProElements.menuItem(path: ["File", operation == "project.save" ? "Save" : "Close Project"]) else {
-                return .error("Cannot identify the active project and its File menu command")
+            guard let main = AXLogicProElements.mainWindow() else {
+                return .error("Cannot identify the active project")
+            }
+            guard let project = AXLogicProElements.documentURL(of: main) else {
+                return .error(operation == "project.save"
+                    ? "Logic has not provided a document path. Use File > Save in Logic to choose a name and location."
+                    : "Cannot confirm which project to close because Logic has not provided a document path.")
+            }
+            guard let item = AXLogicProElements.menuItem(path: ["File", operation == "project.save" ? "Save" : "Close Project"]) else {
+                return .error("Cannot find the active project's File menu command")
             }
             let before = Self.lastProjectWrite(project)
             guard AXHelpers.performAction(item, kAXPressAction) else { return .error("Logic did not accept the File menu command") }
@@ -327,23 +353,6 @@ actor AccessibilityChannel: Channel {
             return .terminal("Track count did not confirm \(menuPath.last ?? "track command"). Check Logic before retrying.")
         }
         return .success("{\"track_count\":\(before + delta)}")
-    }
-
-    private func stopPlayback() async -> ChannelResult {
-        guard let button = AXLogicProElements.findTransportButton(named: "Play"),
-              let playing = AXValueExtractors.extractCheckboxState(button) else { return .error("Cannot read Play") }
-        guard playing else { return .success("Playback already stopped") }
-        guard await ProcessUtils.ensureLogicFrontmost(), !Task.isCancelled,
-              AXValueExtractors.extractCheckboxState(button) == true else { return .terminal("Playback or focus changed before Stop") }
-        guard let down = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: true),
-              let up = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: false),
-              let pid = ProcessUtils.logicProPID() else { return .error("Could not send Stop") }
-        down.postToPid(pid)
-        up.postToPid(pid)
-        guard await AXHelpers.poll(seconds: 2, { AXValueExtractors.extractCheckboxState(button) == false ? true : nil }) != nil else {
-            return .terminal("Stop sent, but Logic has not confirmed playback stopped")
-        }
-        return .success("Playback stopped")
     }
 
     private func transportButton(_ name: String, desired: Bool? = nil) async -> ChannelResult {
