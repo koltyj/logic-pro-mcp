@@ -222,9 +222,6 @@ actor AccessibilityChannel: Channel {
                 return .error("Cannot identify the active project and its File menu command")
             }
             let before = Self.lastProjectWrite(project)
-            if operation == "project.save", (AXHelpers.getAttribute(main, kAXEditedAttribute) as Bool?) == false {
-                return .success("Already saved \(project.path)")
-            }
             guard AXHelpers.performAction(item, kAXPressAction) else { return .error("Logic did not accept the File menu command") }
             let outcome = await AXHelpers.poll(seconds: 5) { () -> ChannelResult? in
                 if case .open(let dialog) = AXLogicProElements.dialogScan() {
@@ -233,7 +230,7 @@ actor AccessibilityChannel: Channel {
                 if operation == "project.save" {
                     if AXLogicProElements.documentURL(of: main)?.path == project.path,
                        (AXHelpers.getAttribute(main, kAXEditedAttribute) as Bool?) == false {
-                        return .success("Saved \(project.path)")
+                        return .success("Sent Save for \(project.path). Logic reports no unsaved changes.")
                     }
                     if let after = Self.lastProjectWrite(project), after != before { return .success("Saved \(project.path)") }
                 } else if let app = AXLogicProElements.appRoot(),
