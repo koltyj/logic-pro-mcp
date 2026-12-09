@@ -6,8 +6,15 @@ import Foundation
 enum AXHelpers {
     /// Create an AXUIElement reference for a running application by PID.
     static func axApp(pid: pid_t) -> AXUIElement {
-        AXUIElementCreateApplication(pid)
+        _ = globalTimeoutSet
+        return AXUIElementCreateApplication(pid)
     }
+
+    /// Without a timeout, a read can wait on a busy Logic indefinitely.
+    /// Setting it on the system-wide element applies it to every AX call in this process.
+    private static let globalTimeoutSet: Void = {
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), Float(ServerConfig.axOperationTimeout))
+    }()
 
     /// Get a typed attribute value from an AX element.
     /// Returns nil on any error (element gone, attribute missing, type mismatch).
