@@ -22,7 +22,10 @@ enum AXLogicProElements {
     /// Find the transport bar area (toolbar/group containing play, stop, record, etc.)
     static func getTransportBar() -> AXUIElement? {
         guard let window = mainWindow() else { return nil }
-        if let bar = AXHelpers.findChild(of: window, role: kAXGroupRole, description: "Control Bar") {
+        // Logic Pro 13 has two window children described "Control Bar": an AXToolbar
+        // holding the transport and an AXGroup of view toggles. Take the one with Play.
+        let bars = AXHelpers.getChildren(window).filter { AXHelpers.getDescription($0) == "Control Bar" }
+        if let bar = bars.first(where: { playButton(in: $0) != nil }) ?? bars.first {
             return bar
         }
         // Legacy fallback: Logic Pro's transport is typically an AXToolbar near the top.
@@ -31,6 +34,12 @@ enum AXLogicProElements {
         }
         // Legacy fallback: a group with the old identifier.
         return AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport")
+    }
+
+    /// The Play checkbox inside a transport bar candidate.
+    static func playButton(in bar: AXUIElement) -> AXUIElement? {
+        AXHelpers.findAllDescendants(of: bar, role: kAXCheckBoxRole, maxDepth: 4)
+            .first { AXHelpers.getDescription($0)?.lowercased() == "play" }
     }
 
     /// Find a specific transport control by its title or description.

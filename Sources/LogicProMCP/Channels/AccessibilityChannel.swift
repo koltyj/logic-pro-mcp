@@ -37,6 +37,10 @@ actor AccessibilityChannel: Channel {
             return getTransportState()
 
         // MARK: - Transport mutations
+        case "transport.play":
+            return setPlaying(true)
+        case "transport.stop":
+            return setPlaying(false)
         case "transport.toggle_cycle":
             return toggleTransportButton(named: "Cycle")
         case "transport.toggle_metronome":
@@ -147,6 +151,25 @@ actor AccessibilityChannel: Channel {
         }
         let state = AXValueExtractors.extractTransportState(from: transport)
         return encodeResult(state)
+    }
+
+    /// Press Play or Stop in the Control Bar. Logic ignores MMC unless MMC input
+    /// is enabled in its sync settings, so this runs before the CoreMIDI channel.
+    private func setPlaying(_ playing: Bool) -> ChannelResult {
+        guard let transport = AXLogicProElements.getTransportBar(),
+              let play = AXLogicProElements.playButton(in: transport) else {
+            return .error("Cannot find the Play button")
+        }
+        if AXValueExtractors.extractCheckboxState(play) == playing {
+            return .success("{\"playing\":\(playing)}")
+        }
+        // The Stop label carries its shortcut ("Stop   0") and reads "Go to Beginning" when stopped.
+        let target = playing ? play : AXHelpers.findAllDescendants(of: transport, role: kAXButtonRole, maxDepth: 4)
+            .first { AXHelpers.getDescription($0)?.hasPrefix("Stop") == true }
+        guard let target, AXHelpers.performAction(target, kAXPressAction) else {
+            return .error("Failed to press \(playing ? "Play" : "Stop")")
+        }
+        return .success("{\"playing\":\(playing)}")
     }
 
     private func toggleTransportButton(named name: String) -> ChannelResult {

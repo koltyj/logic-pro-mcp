@@ -11,9 +11,11 @@ actor ChannelRouter {
     /// Static routing table: operation → ordered list of channels to try.
     /// Operations are prefixed by category (e.g., "transport.play", "track.mute").
     private static let routingTable: [String: [ChannelID]] = [
-        // Transport — MMC via CoreMIDI, fallback to keyboard, then AppleScript
-        "transport.play":             [.coreMIDI, .cgEvent, .appleScript],
-        "transport.stop":             [.coreMIDI, .cgEvent, .appleScript],
+        // Transport — MMC via CoreMIDI, fallback to keyboard, then AppleScript.
+        // Play/stop press the Control Bar buttons first: MMC send can't fail, so it
+        // never falls back, and Logic ignores MMC unless MMC input is enabled.
+        "transport.play":             [.accessibility, .coreMIDI, .cgEvent, .appleScript],
+        "transport.stop":             [.accessibility, .coreMIDI, .cgEvent, .appleScript],
         "transport.record":           [.coreMIDI, .cgEvent, .appleScript],
         "transport.pause":            [.coreMIDI, .cgEvent, .appleScript],
         "transport.rewind":           [.coreMIDI, .cgEvent],
