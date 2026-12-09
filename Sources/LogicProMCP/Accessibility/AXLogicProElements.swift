@@ -64,6 +64,12 @@ enum AXLogicProElements {
     /// Find the track header area containing individual track rows.
     static func getTrackHeaders() -> AXUIElement? {
         guard let window = mainWindow() else { return nil }
+        // Anchor on the window-level "Tracks" pane: a whole-window search walks
+        // the Browser and Inspector first, which can take minutes and pins Logic's CPU.
+        if let pane = AXHelpers.findChild(of: window, role: kAXGroupRole, description: "Tracks"),
+           let area = AXHelpers.findDescendant(of: pane, role: kAXGroupRole, description: "Tracks header") {
+            return area
+        }
         if let area = AXHelpers.findDescendant(
             of: window, role: kAXGroupRole, description: "Tracks header"
         ) {
