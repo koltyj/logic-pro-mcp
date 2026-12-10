@@ -160,23 +160,39 @@ actor AccessibilityChannel: Channel {
     }
 
     private func setTempo(params: [String: String]) -> ChannelResult {
-        guard let tempoStr = params["tempo"], let _ = Double(tempoStr) else {
-            return .error("Missing or invalid 'tempo' parameter")
+        guard let target = TempoStepper.target(from: params) else {
+            return .error("Missing or invalid 'bpm' parameter")
         }
+        // Logic 13: a slider that moves in steps. Step it and read Logic back.
+        if let slider = AXLogicProElements.findTempoSlider() {
+            let control = AXSteppedSlider.control(
+                find: AXLogicProElements.findTempoSlider,
+                range: AXSteppedSlider.range(of: slider) ?? 5...990
+            )
+            return TempoStepper.result(TempoStepper.drive(to: target, control: control), target: target)
+        }
+        // Older Logic: an editable tempo text field.
         guard let transport = AXLogicProElements.getTransportBar() else {
-            return .error("Cannot locate transport bar")
+            return .error("Cannot locate Logic's transport bar")
         }
-        // Find the tempo text field and set its value
         let texts = AXHelpers.findAllDescendants(of: transport, role: kAXTextFieldRole, maxDepth: 4)
         for field in texts {
             let desc = AXHelpers.getDescription(field)?.lowercased() ?? ""
-            if desc.contains("tempo") || desc.contains("bpm") {
-                AXHelpers.setAttribute(field, kAXValueAttribute, tempoStr as CFTypeRef)
-                AXHelpers.performAction(field, kAXConfirmAction)
-                return .success("{\"tempo\":\(tempoStr)}")
+            guard desc.contains("tempo") || desc.contains("bpm") else { continue }
+            let text = TempoStepper.format(target)
+            AXHelpers.setAttribute(field, kAXValueAttribute, text as CFTypeRef)
+            AXHelpers.performAction(field, kAXConfirmAction)
+            Thread.sleep(forTimeInterval: ServerConfig.verifyAfterWriteDelay)
+            let raw = AXHelpers.getValue(field)
+            let shown = (raw as? NSNumber)?.doubleValue
+                ?? (raw as? String).flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if let shown, abs(shown - target) <= TempoStepper.policy.tolerance {
+                return .success("Tempo set to \(text) BPM (read back from Logic)")
             }
+            let seen = shown.map { "\(TempoStepper.format($0)) BPM" } ?? "nothing readable"
+            return .error("Wrote \(text) BPM to Logic's tempo field, but it shows \(seen)")
         }
-        return .error("Cannot locate tempo field")
+        return .error("Cannot locate Logic's tempo control")
     }
 
     // MARK: - Tracks
@@ -763,46 +779,125 @@ actor AccessibilityChannel: Channel {
         let eqButton = AXLogicProElements.stripControl(
             strip, role: kAXButtonRole, description: AXLogicProElements.StripControl.eq
         )
+        // Report in the units logic_mixer writes: volume 0-1 of the fader's travel
+        // (plus Logic's dB readout), pan -1 (left) to 1 (right).
+        let faderRange = fader.flatMap(AXSteppedSlider.range) ?? 0...233
         return ChannelStripState(
             trackIndex: index,
             name: AXHelpers.getDescription(strip),
-            volume: fader.flatMap { AXValueExtractors.extractSliderValue($0) } ?? 0.0,
-            pan: panKnob.flatMap { AXValueExtractors.extractSliderValue($0) } ?? 0.0,
+            volume: fader.flatMap(AXSteppedSlider.rawValue).map {
+                MixerScale.normalizedFader(position: $0, range: faderRange)
+            } ?? 0.0,
+            volumeDb: fader.flatMap { MixerScale.decibels(from: AXSteppedSlider.valueDescription($0)) }
+                .map(MixerScale.formatDecibels),
+            pan: panKnob.flatMap(AXSteppedSlider.rawValue).map { MixerScale.normalizedPan(position: $0) } ?? 0.0,
             eqEnabled: eqButton.flatMap { AXHelpers.getAttribute($0, kAXValueAttribute) } == "on"
         )
     }
 
+    private static let mixerClosedMessage =
+        "Logic's Mixer is not open. Open it (press X in Logic) so its faders can be read and set."
+
     private func setMixerValue(params: [String: String], target: MixerTarget) -> ChannelResult {
-        guard let indexStr = params["track"], let index = Int(indexStr),
-              let valueStr = params["value"], let value = Double(valueStr) else {
-            return .error("Missing 'track' or 'value' parameter")
+        guard let indexStr = params["track"], let index = Int(indexStr) else {
+            return .error("Missing or invalid 'track' parameter")
         }
-        let element: AXUIElement?
+        guard AXLogicProElements.getMixerArea() != nil else { return .error(Self.mixerClosedMessage) }
+        guard let strip = AXLogicProElements.mixerStrip(at: index) else {
+            return .error("The Mixer has no channel strip \(index). Re-read logic://mixer for the strips.")
+        }
+        let name = "'\(AXHelpers.getDescription(strip) ?? "strip \(index)")' (strip \(index))"
+        let description = target == .volume
+            ? AXLogicProElements.StripControl.volume
+            : AXLogicProElements.StripControl.pan
+        // Look the strip and control up on every step: Logic replaces them after each change.
+        let find = {
+            AXLogicProElements.mixerStrip(at: index).flatMap {
+                AXLogicProElements.stripControl($0, role: kAXSliderRole, description: description)
+            }
+        }
         switch target {
         case .volume:
-            element = AXLogicProElements.findFader(trackIndex: index)
+            return setFader(find: find, name: name, params: params)
         case .pan:
-            element = AXLogicProElements.findPanKnob(trackIndex: index)
+            guard let valueStr = params["value"], let value = Double(valueStr) else {
+                return .error("Missing or invalid 'value' parameter")
+            }
+            guard let knob = find() else { return .error("\(name) has no pan control") }
+            let position = MixerScale.panPosition(normalized: value)
+            let control = AXSteppedSlider.control(
+                find: find, range: AXSteppedSlider.range(of: knob) ?? MixerScale.panLeft...MixerScale.panRight
+            )
+            let outcome = SteppedControl.drive(to: position, control: control, policy: MixerScale.positionPolicy)
+            return Self.mixerResult(outcome, what: "pan", name: name, target: "\(Int(position))") {
+                let shown = find().flatMap(AXSteppedSlider.rawValue)
+                return shown.map {
+                    "\(Int($0)) (\(String(format: "%.2f", MixerScale.normalizedPan(position: $0))))"
+                } ?? "unreadable"
+            }
         }
-        guard let slider = element else {
-            return .error("Cannot find \(target) control for track \(index)")
-        }
-        AXHelpers.setAttribute(slider, kAXValueAttribute, NSNumber(value: value))
-        let label = target == .volume ? "volume" : "pan"
-        return .success("{\"\(label)\":\(value),\"track\":\(index)}")
     }
 
     private func setMasterVolume(params: [String: String]) -> ChannelResult {
+        guard AXLogicProElements.getMixerArea() != nil else { return .error(Self.mixerClosedMessage) }
+        guard AXLogicProElements.findMasterFader() != nil else {
+            return .error("Cannot find the master (or Stereo Out) fader in the Mixer")
+        }
+        return setFader(find: AXLogicProElements.findMasterFader, name: "the master fader", params: params)
+    }
+
+    /// Move a volume fader to `db` (Logic's own dB readout) or `value` (0-1 of its
+    /// travel), stepping it and confirming each step by reading Logic back.
+    private func setFader(
+        find: @escaping () -> AXUIElement?, name: String, params: [String: String]
+    ) -> ChannelResult {
+        guard let fader = find() else { return .error("\(name) has no volume fader") }
+        let positions = AXSteppedSlider.range(of: fader) ?? 0...233
+        let summary = {
+            guard let slider = find(), let position = AXSteppedSlider.rawValue(slider) else { return "unreadable" }
+            let db = MixerScale.decibels(from: AXSteppedSlider.valueDescription(slider))
+            let normalized = MixerScale.normalizedFader(position: position, range: positions)
+            return "\(db.map(MixerScale.formatDecibels) ?? "? dB") (fader \(Int(position)) of "
+                + "\(Int(positions.upperBound)), value \(String(format: "%.2f", normalized)))"
+        }
+        if let dbStr = params["db"] {
+            guard let db = Double(dbStr), db.isFinite else { return .error("Invalid 'db' parameter") }
+            let control = AXSteppedSlider.control(find: find, range: -Double.infinity...6) {
+                MixerScale.decibels(from: AXSteppedSlider.valueDescription($0))
+            }
+            let outcome = SteppedControl.drive(to: db, control: control, policy: MixerScale.decibelPolicy)
+            return Self.mixerResult(
+                outcome, what: "volume", name: name, target: MixerScale.formatDecibels(db), shown: summary
+            )
+        }
         guard let valueStr = params["value"], let value = Double(valueStr) else {
-            return .error("Missing or invalid 'value' parameter")
+            return .error("Missing 'value' (0.0-1.0) or 'db' parameter")
         }
-        guard let slider = AXLogicProElements.findMasterFader() else {
-            return .error("Cannot find master volume control")
+        let position = MixerScale.faderPosition(normalized: value, range: positions)
+        let control = AXSteppedSlider.control(find: find, range: positions)
+        let outcome = SteppedControl.drive(to: position, control: control, policy: MixerScale.positionPolicy)
+        return Self.mixerResult(
+            outcome, what: "volume", name: name, target: "fader \(Int(position))", shown: summary
+        )
+    }
+
+    /// Success only when Logic's readback agrees; the message says what Logic shows.
+    private static func mixerResult(
+        _ outcome: SteppedControl.Outcome, what: String, name: String, target: String,
+        shown: () -> String
+    ) -> ChannelResult {
+        switch outcome {
+        case .reached:
+            return .success("Set \(what) of \(name) to \(shown()) (read back from Logic)")
+        case .closest:
+            return .success(
+                "Set \(what) of \(name) to \(shown()), the nearest step to \(target) (read back from Logic)"
+            )
+        case .failed(let failure):
+            return .error(SteppedControl.message(
+                for: failure, target: 0, what: "\(what) on \(name)", format: { _ in target }
+            ) + " Now: \(shown()).")
         }
-        guard AXHelpers.setAttribute(slider, kAXValueAttribute, NSNumber(value: value)) else {
-            return .error("Failed to set master volume control")
-        }
-        return .success("{\"master_volume\":\(value)}")
     }
 
     // MARK: - Project

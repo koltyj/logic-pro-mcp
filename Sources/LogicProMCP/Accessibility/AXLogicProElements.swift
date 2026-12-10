@@ -33,6 +33,28 @@ enum AXLogicProElements {
         return AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport")
     }
 
+    /// Logic 13's tempo control: an AXSlider described "Tempo" in the control bar
+    /// (window > toolbar > group > group > slider). Logic rebuilds it after every
+    /// tempo change, so callers must look it up again rather than keep it.
+    static func findTempoSlider() -> AXUIElement? {
+        if let bar = getTransportBar(),
+           let slider = AXHelpers.findDescendant(of: bar, role: kAXSliderRole, description: "Tempo", maxDepth: 5) {
+            return slider
+        }
+        // The main window can be another one (Sound Library, a plug-in); try every window's toolbar.
+        guard let app = appRoot() else { return nil }
+        let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
+        for window in windows {
+            guard let toolbar = AXHelpers.findChild(of: window, role: kAXToolbarRole) else { continue }
+            if let slider = AXHelpers.findDescendant(
+                of: toolbar, role: kAXSliderRole, description: "Tempo", maxDepth: 5
+            ) {
+                return slider
+            }
+        }
+        return nil
+    }
+
     /// Find a specific transport control by its title or description.
     static func findTransportButton(named name: String) -> AXUIElement? {
         guard let transport = getTransportBar() else { return nil }

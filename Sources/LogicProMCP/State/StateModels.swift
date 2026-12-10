@@ -54,7 +54,11 @@ struct ChannelStripState: Sendable, Codable {
     /// The mixer includes aux, output and master strips, so trackIndex is a
     /// position in the mixer, not an index into the track list.
     var name: String?
+    /// 0.0-1.0 across the fader's travel, the unit logic_mixer set_volume takes.
     var volume: Double = 0.0
+    /// Logic's own readout of the fader, e.g. "-3.0 dB" or "-inf dB".
+    var volumeDb: String?
+    /// -1.0 (hard left) to 1.0 (hard right), the unit logic_mixer set_pan takes.
     var pan: Double = 0.0
     var sends: [SendState] = []
     var input: String?

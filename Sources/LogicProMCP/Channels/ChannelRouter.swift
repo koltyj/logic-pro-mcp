@@ -20,7 +20,9 @@ actor ChannelRouter {
         "transport.fast_forward":     [.coreMIDI, .cgEvent],
         "transport.toggle_cycle":     [.cgEvent, .accessibility],
         "transport.toggle_metronome": [.cgEvent, .accessibility],
-        "transport.set_tempo":        [.osc, .accessibility],
+        // Accessibility only: it reads the tempo back. OSC is fire-and-forget and
+        // Logic ignores it unless set up as an OSC control surface, yet the send "succeeds".
+        "transport.set_tempo":        [.accessibility],
         "transport.get_state":        [.accessibility],
         "transport.goto_position":    [.coreMIDI, .cgEvent],
 
@@ -46,16 +48,17 @@ actor ChannelRouter {
         "track.get_stack_kind":       [.accessibility],
         "track.close_stacks":         [.accessibility],
 
-        // Mixer — OSC primary for continuous, AX fallback
+        // Mixer — Accessibility only: it reads every write back. OSC sends are
+        // fire-and-forget and Logic ignores them unless set up as an OSC control surface.
         "mixer.get_state":            [.accessibility],
-        "mixer.set_volume":           [.osc, .accessibility],
-        "mixer.set_pan":              [.osc, .accessibility],
-        "mixer.set_send":             [.osc, .accessibility],
+        "mixer.set_volume":           [.accessibility],
+        "mixer.set_pan":              [.accessibility],
+        "mixer.set_send":             [.accessibility],
         "mixer.set_output":           [.accessibility],
         "mixer.set_input":            [.accessibility],
         "mixer.get_channel_strip":    [.accessibility],
         "mixer.set_master_volume":    [.accessibility],
-        "mixer.set_output_volume":    [.osc, .accessibility],
+        "mixer.set_output_volume":    [.accessibility],
         "mixer.get_bus_routing":      [.accessibility],
         "mixer.toggle_eq":            [.accessibility],
         "mixer.reset_strip":          [.accessibility],

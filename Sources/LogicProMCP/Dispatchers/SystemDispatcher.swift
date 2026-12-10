@@ -128,9 +128,9 @@ struct SystemDispatcher {
         case "mixer":
             return """
                 logic_mixer commands:
-                  set_volume        -> { track: Int, value: Float } (0.0-1.0)
+                  set_volume        -> { track: Int, db: Float } (-144 to 6) or { track: Int, value: Float } (0.0-1.0)
                   set_pan           -> { track: Int, value: Float } (-1.0 to 1.0)
-                  set_master_volume -> { value: Float }
+                  set_master_volume -> { db: Float } or { value: Float }
 
                 Read state via resource: logic://mixer
                 """

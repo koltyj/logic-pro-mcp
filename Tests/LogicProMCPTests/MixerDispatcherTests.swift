@@ -4,7 +4,7 @@ import XCTest
 
 final class MixerDispatcherTests: XCTestCase {
     func testVolumeUsesTheAdvertisedParameterContract() async {
-        let channel = CapturingMixerChannel(id: .osc)
+        let channel = CapturingMixerChannel(id: .accessibility)
         let router = ChannelRouter()
         await router.register(channel)
 
@@ -22,7 +22,7 @@ final class MixerDispatcherTests: XCTestCase {
     }
 
     func testPanUsesTheAdvertisedParameterContract() async {
-        let channel = CapturingMixerChannel(id: .osc)
+        let channel = CapturingMixerChannel(id: .accessibility)
         let router = ChannelRouter()
         await router.register(channel)
 
