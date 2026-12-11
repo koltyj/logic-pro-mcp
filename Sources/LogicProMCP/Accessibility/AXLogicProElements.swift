@@ -55,9 +55,56 @@ enum AXLogicProElements {
         return nil
     }
 
+    /// Logic 13's Stop button. It is described "Stop" only while playing or
+    /// recording; when stopped Logic relabels it ("Go to Beginning", "Go to Left
+    /// Locator"), so a missing Stop button means there is nothing to stop.
+    static func findStopButton() -> AXUIElement? {
+        for container in transportContainers() {
+            if let stop = AXHelpers.findAllDescendants(of: container, role: kAXButtonRole, maxDepth: 6).first(where: {
+                (AXHelpers.getDescription($0) ?? AXHelpers.getTitle($0) ?? "").hasPrefix("Stop")
+            }) {
+                return stop
+            }
+        }
+        return nil
+    }
+
+    /// Where transport controls can live. Logic 13's main window has both a
+    /// "Control Bar" group and an AXToolbar, and Play / Stop / Record sit in the
+    /// toolbar, so searching only `getTransportBar()` (which prefers the group)
+    /// misses them.
+    static func transportContainers() -> [AXUIElement] {
+        guard let window = mainWindow() else { return [] }
+        var containers: [AXUIElement] = []
+        if let bar = AXHelpers.findChild(of: window, role: kAXGroupRole, description: "Control Bar") {
+            containers.append(bar)
+        }
+        if let toolbar = AXHelpers.findChild(of: window, role: kAXToolbarRole) {
+            containers.append(toolbar)
+        }
+        if containers.isEmpty, let legacy = getTransportBar() {
+            containers.append(legacy)
+        }
+        return containers
+    }
+
+    /// Whether a transport toggle (Play, Record) is on, from its AXValue. Nil if unreadable.
+    static func transportToggleIsOn(_ name: String) -> Bool? {
+        guard let toggle = findTransportButton(named: name) else { return nil }
+        return (AXHelpers.getValue(toggle) as? NSNumber)?.boolValue
+    }
+
     /// Find a specific transport control by its title or description.
     static func findTransportButton(named name: String) -> AXUIElement? {
-        guard let transport = getTransportBar() else { return nil }
+        for transport in transportContainers() {
+            if let control = findTransportButton(named: name, in: transport) {
+                return control
+            }
+        }
+        return nil
+    }
+
+    private static func findTransportButton(named name: String, in transport: AXUIElement) -> AXUIElement? {
         if let checkbox = AXHelpers.findDescendant(
             of: transport, role: kAXCheckBoxRole, description: name, maxDepth: 4
         ) {

@@ -43,6 +43,12 @@ actor AccessibilityChannel: Channel {
             return toggleTransportButton(named: "Metronome")
         case "transport.set_tempo":
             return setTempo(params: params)
+        case "transport.play":
+            return setTransport(toggle: "Play", on: true, what: "Playback")
+        case "transport.record":
+            return setTransport(toggle: "Record", on: true, what: "Recording")
+        case "transport.stop":
+            return stopTransport()
 
         // MARK: - Track reads
         case "track.get_tracks":
@@ -147,6 +153,39 @@ actor AccessibilityChannel: Channel {
         }
         let state = AXValueExtractors.extractTransportState(from: transport)
         return encodeResult(state)
+    }
+
+    /// Press Play or Record only if needed, and succeed only when Logic's button shows it on.
+    private func setTransport(toggle name: String, on: Bool, what: String) -> ChannelResult {
+        guard AXLogicProElements.findTransportButton(named: name) != nil else {
+            return .error("Cannot find Logic's \(name) button")
+        }
+        let outcome = TransportSwitch.set(
+            on,
+            read: { AXLogicProElements.transportToggleIsOn(name) },
+            press: {
+                guard let button = AXLogicProElements.findTransportButton(named: name) else { return false }
+                return AXHelpers.performAction(button, kAXPressAction)
+            }
+        )
+        return TransportSwitch.result(outcome, what: what, target: on)
+    }
+
+    /// Stop playback or recording; succeed only when Logic shows Play and Record off.
+    private func stopTransport() -> ChannelResult {
+        let playing = { () -> Bool? in
+            guard let play = AXLogicProElements.transportToggleIsOn("Play") else { return nil }
+            return play || (AXLogicProElements.transportToggleIsOn("Record") ?? false)
+        }
+        let outcome = TransportSwitch.set(
+            false,
+            read: playing,
+            press: {
+                guard let stop = AXLogicProElements.findStopButton() else { return false }
+                return AXHelpers.performAction(stop, kAXPressAction)
+            }
+        )
+        return TransportSwitch.result(outcome, what: "Playback", target: false)
     }
 
     private func toggleTransportButton(named name: String) -> ChannelResult {
