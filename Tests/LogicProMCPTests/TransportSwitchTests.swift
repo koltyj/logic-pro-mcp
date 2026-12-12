@@ -6,6 +6,15 @@ import XCTest
 /// keyboard shortcuts are sent blind, and Logic ignores MMC unless it is set up
 /// to receive it.
 final class TransportSwitchTests: XCTestCase {
+    func testOnlyTwoOffStatesConfirmStop() {
+        XCTAssertEqual(TransportSwitch.active(play: false, record: false), false)
+        XCTAssertEqual(TransportSwitch.active(play: nil, record: true), true)
+        XCTAssertEqual(TransportSwitch.active(play: true, record: nil), true)
+        XCTAssertNil(TransportSwitch.active(play: false, record: nil))
+        XCTAssertNil(TransportSwitch.active(play: nil, record: false))
+        XCTAssertNil(TransportSwitch.active(play: nil, record: nil))
+    }
+
     func testAlreadyInTargetStatePressesNothing() {
         let button = FakeTransportButton(on: true)
         XCTAssertEqual(TransportSwitch.set(true, read: button.read, press: button.press), .already)
@@ -18,10 +27,10 @@ final class TransportSwitchTests: XCTestCase {
         XCTAssertEqual(button.presses, 1)
     }
 
-    func testPressThatLogicIgnoresFails() {
+    func testPressThatLogicIgnoresRemainsUnconfirmed() {
         let button = FakeTransportButton(on: false)
         button.ignoresPresses = true
-        guard case .failed = TransportSwitch.set(true, read: button.read, press: button.press, attempts: 3) else {
+        guard case .unconfirmed = TransportSwitch.set(true, read: button.read, press: button.press, attempts: 3) else {
             return XCTFail("a press that changes nothing must not be reported as success")
         }
     }
@@ -57,6 +66,47 @@ final class TransportSwitchTests: XCTestCase {
 }
 
 final class TransportRoutingTests: XCTestCase {
+    func testStopDoesNotStartPlaybackWhenOnlyPlayIsReadableAndOff() async {
+        let outcome = TransportSwitch.set(false, read: {
+            TransportSwitch.active(play: false, record: nil)
+        }, press: {
+            XCTFail("Stop must not be pressed blindly")
+            return false
+        })
+        let ax = TransportSwitch.result(outcome, what: "Playback", target: false)
+        let router = ChannelRouter()
+        await router.register(CapturingChannel(id: .accessibility, response: ax))
+        await router.register(CapturingChannel(id: .cgEvent, response: .success("Space started playback")))
+        let result = await router.route(operation: "transport.stop")
+        XCTAssertFalse(result.isSuccess, result.message)
+    }
+
+    func testFallbackIsSafeOnlyBeforeTheTransportPress() async {
+        for command in ["play", "stop", "record"] {
+            let target = command != "stop"
+            for accepted in [false, true] {
+                var state: Bool? = !target
+                let outcome = TransportSwitch.set(target, read: { state }, press: {
+                    if accepted { state = nil }
+                    return accepted
+                }, settle: {}, attempts: 2)
+                let ax = TransportSwitch.result(outcome, what: command, target: target)
+                let router = ChannelRouter()
+                await router.register(CapturingChannel(id: .accessibility, response: ax))
+                let keyboard = CapturingChannel(id: .cgEvent, response: .success("toggle sent"))
+                await router.register(keyboard)
+                let result = await router.route(operation: "transport.\(command)")
+                let fallback = await keyboard.lastCall
+                if accepted {
+                    XCTAssertNil(fallback, "A second toggle can undo \(command)")
+                    XCTAssertFalse(result.isSuccess, "Cannot confirm \(command) after losing readback")
+                } else {
+                    XCTAssertEqual(result.message, "toggle sent", "A refused press should allow fallback")
+                }
+            }
+        }
+    }
+
     /// When Accessibility can confirm the change, MMC must not be used: it would
     /// report an unverified "success" and stop the router before Accessibility runs.
     func testPlayStopRecordGoThroughAccessibilityBeforeMMC() async {

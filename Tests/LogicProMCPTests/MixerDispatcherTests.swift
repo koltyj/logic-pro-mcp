@@ -57,29 +57,6 @@ final class MixerDispatcherTests: XCTestCase {
         XCTAssertEqual(call?.params, ["value": "0.6"])
     }
 
-    func testMasterStripCandidatesPreferMasterThenStereoOut() {
-        XCTAssertEqual(
-            AXLogicProElements.masterStripCandidateIndices(
-                descriptions: ["Audio 1", "Stereo Out", "Master"]
-            ),
-            [2, 1]
-        )
-        XCTAssertEqual(
-            AXLogicProElements.masterStripCandidateIndices(descriptions: ["Audio 1", "Stereo Out"]),
-            [1]
-        )
-        XCTAssertEqual(
-            AXLogicProElements.masterStripCandidateIndices(descriptions: ["Audio 1", "Aux 1"]),
-            []
-        )
-        XCTAssertEqual(
-            AXLogicProElements.masterStripCandidateIndices(
-                descriptions: ["Master Bus", " stereo out\n", "MASTER"]
-            ),
-            [2, 1]
-        )
-    }
-
     func testMalformedMixerValuesAreRejectedBeforeRouting() async {
         let cases: [(command: String, params: [String: Value])] = [
             ("set_volume", ["value": .double(0.5)]),

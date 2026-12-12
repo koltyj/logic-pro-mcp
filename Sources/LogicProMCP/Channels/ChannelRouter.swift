@@ -213,6 +213,9 @@ actor ChannelRouter {
             case .unverified:
                 Log.debug("\(operation) was sent via \(channelID.rawValue) without Logic readback", subsystem: "router")
                 return result
+            case .terminalError:
+                Log.debug("\(operation) cannot be retried safely after \(channelID.rawValue), stopping retries", subsystem: "router")
+                return result
             case .error(let msg):
                 Log.debug("\(operation) failed via \(channelID.rawValue): \(msg), trying next", subsystem: "router")
                 lastError = msg

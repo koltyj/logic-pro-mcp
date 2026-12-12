@@ -14,7 +14,13 @@ enum TransportSwitch {
         case already
         /// Pressed, and Logic now shows the requested state.
         case changed
+        case unconfirmed(String)
         case failed(String)
+    }
+
+    static func active(play: Bool?, record: Bool?) -> Bool? {
+        if play == true || record == true { return true }
+        return play == false && record == false ? false : nil
     }
 
     static func set(
@@ -25,7 +31,8 @@ enum TransportSwitch {
         attempts: Int = 40
     ) -> Outcome {
         guard let current = read() else {
-            return .failed("Cannot read Logic's transport state, so nothing was pressed")
+            let reason = "Cannot read Logic's transport state, so nothing was pressed"
+            return target ? .failed(reason) : .unconfirmed(reason)
         }
         if current == target { return .already }
         guard press() else { return .failed("Logic refused the button press") }
@@ -33,7 +40,7 @@ enum TransportSwitch {
             if read() == target { return .changed }
             settle()
         }
-        return .failed("Pressed the button, but Logic still does not show the change")
+        return .unconfirmed("Could not confirm the change after the press. Check Logic before retrying.")
     }
 
     /// `what` names the state ("Playback", "Recording"); success only on Logic's readback.
@@ -44,6 +51,8 @@ enum TransportSwitch {
             return .success("\(what) was already \(state) in Logic; nothing pressed")
         case .changed:
             return .success("\(what) turned \(state) (read back from Logic)")
+        case .unconfirmed(let reason):
+            return .terminalError("\(what): \(reason)")
         case .failed(let reason):
             return .error("\(what): \(reason)")
         }

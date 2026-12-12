@@ -30,6 +30,15 @@ enum AXValueExtractors {
         return AXHelpers.getTitle(element)
     }
 
+    static func toggleState(_ value: Any?) -> Bool? {
+        switch value {
+        case let number as NSNumber where number == 0 || number == 1: number.boolValue
+        case let text as String where ["0", "false"].contains(text.lowercased()): false
+        case let text as String where ["1", "true"].contains(text.lowercased()): true
+        default: nil
+        }
+    }
+
     /// Extract a boolean state from a button or checkbox element.
     /// For toggle buttons (mute, solo, arm, cycle, metronome), the value
     /// indicates pressed/active state.
@@ -227,7 +236,7 @@ enum AXValueExtractors {
         extractSelectedState(header) ?? extractHasFocus(from: header) ?? false
     }
 
-    private static func extractTrackName(from header: AXUIElement) -> String {
+    static func extractTrackName(from header: AXUIElement) -> String {
         if let field = AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 3) {
             if let description = AXHelpers.getDescription(field), !description.isEmpty {
                 return description

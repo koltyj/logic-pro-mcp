@@ -63,6 +63,23 @@ final class MixerSteppingTests: XCTestCase {
         }
     }
 
+    func testStuckFaderReportsTheObservedLevelAndRequestedLevelSeparately() {
+        let result = AccessibilityChannel.mixerResult(
+            .failed(.stuck(0)), what: "volume", name: "Bass", target: -3, format: MixerScale.formatDecibels
+        )
+        XCTAssertFalse(result.isSuccess)
+        XCTAssertTrue(result.message.contains("toward -3.0 dB. It is 0.0 dB"), result.message)
+    }
+
+    func testMissingFinalFaderReadingDoesNotReportSuccess() {
+        for outcome in [SteppedControl.Outcome.reached(-3), .closest(-3.1)] {
+            let result = AccessibilityChannel.mixerResult(
+                outcome, what: "volume", name: "Bass", target: -3, format: MixerScale.formatDecibels
+            ) { _ in nil }
+            XCTAssertFalse(result.isSuccess, result.message)
+        }
+    }
+
     func testFaderReachesExactDecibels() {
         let slider = fader(at: 173)
         near(SteppedControl.drive(to: -3, control: slider.control, policy: MixerScale.decibelPolicy), -3, closest: false)
@@ -128,5 +145,33 @@ final class MixerRoutingTests: XCTestCase {
         let call = await dispatch("set_volume", ["track": .int(1), "db": .double(9)])
         XCTAssertTrue(call.result.isError == true)
         XCTAssertNil(call.ax)
+    }
+}
+
+final class MixerStripTargetTests: XCTestCase {
+    func testVolumeAndPanNeverTreatAnAuxAsTheRequestedTrack() throws {
+        let tracks = ["Vocals", "Guitar"]
+        let strips = ["Vocals", "Guitar", "Stereo Out"]
+        let target = try XCTUnwrap(MixerStripTarget.track(index: 1, trackNames: tracks, stripNames: strips))
+        XCTAssertEqual(target.resolve(in: strips, name: { $0 }), "Guitar")
+        let shifted = ["Vocals", "Aux", "Guitar"]
+        XCTAssertNil(MixerStripTarget.track(index: 1, trackNames: tracks, stripNames: shifted))
+        XCTAssertNil(target.resolve(in: shifted, name: { $0 }), "A replacement strip must not receive the next step")
+        XCTAssertNil(MixerStripTarget.track(index: 1, trackNames: tracks, stripNames: strips + ["Guitar"]))
+        XCTAssertNil(MixerStripTarget.track(index: 2, trackNames: tracks, stripNames: strips))
+    }
+
+    func testMasterFallbackIsChosenOnlyAtTheStart() throws {
+        let strips = ["Audio 1", "Master", "Stereo Out"]
+        let target = try XCTUnwrap(MixerStripTarget.master(descriptions: strips))
+        XCTAssertEqual(target.resolve(in: strips, name: { $0 }), "Master")
+        let outputOnly = ["Audio 1", "Stereo Out"]
+        XCTAssertNil(target.resolve(in: outputOnly, name: { $0 }))
+        let reordered = ["Audio 1", "Stereo Out", "Master"]
+        XCTAssertNil(target.resolve(in: reordered, name: { $0 }))
+        XCTAssertEqual(MixerStripTarget.master(descriptions: outputOnly)?.name, "Stereo Out")
+        XCTAssertNil(MixerStripTarget.master(descriptions: strips + ["MASTER"]))
+        XCTAssertNil(MixerStripTarget.master(descriptions: ["Audio 1", "Aux 1"]))
+        XCTAssertEqual(MixerStripTarget.master(descriptions: ["Master Bus", " stereo out\n", "MASTER"])?.index, 2)
     }
 }

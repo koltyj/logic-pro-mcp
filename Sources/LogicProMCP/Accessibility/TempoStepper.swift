@@ -71,12 +71,11 @@ enum SteppedControl {
                 current = next
                 continue
             }
-            guard next != current else { return .failed(.stuck(current)) }
-            // A single step crossed the target. Stay on whichever side is nearer.
+            guard up ? next > target : next < target else { return .failed(.stuck(next)) }
             if nextDistance <= distance { return .closest(next) }
-            guard control.step(!up, false), let back = control.read() else {
-                return .closest(next)
-            }
+            guard control.step(!up, false) else { return .failed(.refused(next)) }
+            guard let back = control.read() else { return .failed(.unreadableAfterWrite) }
+            guard back == current else { return .failed(.stuck(back)) }
             return .closest(back)
         }
         return .failed(.gaveUp(current))

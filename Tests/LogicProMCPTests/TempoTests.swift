@@ -42,6 +42,35 @@ final class TempoStepperTests: XCTestCase {
         XCTAssertEqual(value, slider.value, "reported tempo must be what Logic shows")
     }
 
+    func testNearestTempoRequiresAConfirmedCorrection() {
+        func drive(accept: Bool, back: Double?) -> SteppedControl.Outcome {
+            var value: Double? = 120
+            let control = SteppedControl.Control(read: { value }, range: 5...990) { up, _ in
+                if up {
+                    value = 121
+                    return true
+                }
+                if accept { value = back }
+                return accept
+            }
+            return TempoStepper.drive(to: 120.2, control: control)
+        }
+        XCTAssertEqual(drive(accept: true, back: 120), .closest(120))
+        XCTAssertEqual(drive(accept: false, back: 121), .failed(.refused(121)))
+        XCTAssertEqual(drive(accept: true, back: nil), .failed(.unreadableAfterWrite))
+        XCTAssertEqual(drive(accept: true, back: 121), .failed(.stuck(121)))
+        XCTAssertEqual(drive(accept: true, back: 119), .failed(.stuck(119)))
+    }
+
+    func testMovingAwayWithoutCrossingTheTargetIsNotANearestStep() {
+        var value = 120.0
+        let control = SteppedControl.Control(read: { value }, range: 5...990) { up, _ in
+            value += up ? -1 : 1
+            return true
+        }
+        XCTAssertEqual(TempoStepper.drive(to: 121, control: control), .failed(.stuck(119)))
+    }
+
     func testControlThatDoesNotMoveFails() {
         let slider = FakeSteppedSlider(value: 120, range: 5...990)
         slider.stuck = true
@@ -137,14 +166,19 @@ actor CapturingChannel: Channel {
     nonisolated let id: ChannelID
     private(set) var lastCall: (operation: String, params: [String: String])?
 
-    init(id: ChannelID) { self.id = id }
+    let response: ChannelResult
+
+    init(id: ChannelID, response: ChannelResult = .success("ok")) {
+        self.id = id
+        self.response = response
+    }
 
     func start() async throws {}
     func stop() async {}
 
     func execute(operation: String, params: [String: String]) async -> ChannelResult {
         lastCall = (operation, params)
-        return .success("ok")
+        return response
     }
 
     func healthCheck() async -> ChannelHealth { .healthy() }
