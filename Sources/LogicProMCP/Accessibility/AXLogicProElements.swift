@@ -17,25 +17,85 @@ enum AXLogicProElements {
         return AXHelpers.getAttribute(app, kAXMainWindowAttribute)
     }
 
+    static func isMainWindow(_ window: AXUIElement) -> Bool {
+        guard let current = mainWindow() else { return false }
+        return CFEqual(current, window)
+    }
+
     // MARK: - Transport
 
-    /// Find the transport bar area (toolbar/group containing play, stop, record, etc.)
     static func getTransportBar() -> AXUIElement? {
-        guard let window = mainWindow() else { return nil }
+        transportContainers().first
+    }
+
+    static func findTempoSlider(in window: AXUIElement) -> AXUIElement? {
+        guard isMainWindow(window) else { return nil }
+        for container in transportContainers(in: window) {
+            if let slider = AXHelpers.findDescendant(
+                of: container, role: kAXSliderRole, description: "Tempo", maxDepth: 5
+            ) {
+                return slider
+            }
+        }
+        return nil
+    }
+
+    /// Logic 13's Stop button. It is described "Stop" only while playing or
+    /// recording; when stopped Logic relabels it ("Go to Beginning", "Go to Left
+    /// Locator"), so a missing Stop button means there is nothing to stop.
+    static func findStopButton(in window: AXUIElement) -> AXUIElement? {
+        for container in transportContainers(in: window) {
+            if let stop = AXHelpers.findAllDescendants(of: container, role: kAXButtonRole, maxDepth: 6).first(where: {
+                (AXHelpers.getDescription($0) ?? AXHelpers.getTitle($0) ?? "").hasPrefix("Stop")
+            }) {
+                return stop
+            }
+        }
+        return nil
+    }
+
+    /// Where transport controls can live. Logic 13's main window has both a
+    /// "Control Bar" group and an AXToolbar, and Play / Stop / Record sit in the
+    /// toolbar, so searching only `getTransportBar()` (which prefers the group)
+    /// misses them.
+    static func transportContainers(in window: AXUIElement? = mainWindow()) -> [AXUIElement] {
+        guard let window else { return [] }
+        var containers: [AXUIElement] = []
         if let bar = AXHelpers.findChild(of: window, role: kAXGroupRole, description: "Control Bar") {
-            return bar
+            containers.append(bar)
         }
-        // Legacy fallback: Logic Pro's transport is typically an AXToolbar near the top.
         if let toolbar = AXHelpers.findChild(of: window, role: kAXToolbarRole) {
-            return toolbar
+            containers.append(toolbar)
         }
-        // Legacy fallback: a group with the old identifier.
-        return AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport")
+        if containers.isEmpty,
+           let legacy = AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport") {
+            containers.append(legacy)
+        }
+        return containers
+    }
+
+    static func pressTransportButton(_ button: AXUIElement) -> Bool {
+        let result = AXUIElementPerformAction(button, kAXPressAction as CFString)
+        return result == .success || result == .cannotComplete
+    }
+
+    /// Whether a transport toggle (Play, Record) is on, from its AXValue. Nil if unreadable.
+    static func transportToggleIsOn(_ name: String, in window: AXUIElement) -> Bool? {
+        guard let toggle = findTransportButton(named: name, window: window) else { return nil }
+        return AXValueExtractors.toggleState(AXHelpers.getValue(toggle))
     }
 
     /// Find a specific transport control by its title or description.
-    static func findTransportButton(named name: String) -> AXUIElement? {
-        guard let transport = getTransportBar() else { return nil }
+    static func findTransportButton(named name: String, window: AXUIElement? = mainWindow()) -> AXUIElement? {
+        for transport in transportContainers(in: window) {
+            if let control = findTransportButton(named: name, in: transport) {
+                return control
+            }
+        }
+        return nil
+    }
+
+    private static func findTransportButton(named name: String, in transport: AXUIElement) -> AXUIElement? {
         if let checkbox = AXHelpers.findDescendant(
             of: transport, role: kAXCheckBoxRole, description: name, maxDepth: 4
         ) {
@@ -62,8 +122,8 @@ enum AXLogicProElements {
     // MARK: - Tracks
 
     /// Find the track header area containing individual track rows.
-    static func getTrackHeaders() -> AXUIElement? {
-        guard let window = mainWindow() else { return nil }
+    static func getTrackHeaders(in window: AXUIElement? = mainWindow()) -> AXUIElement? {
+        guard let window else { return nil }
         if let area = AXHelpers.findDescendant(
             of: window, role: kAXGroupRole, description: "Tracks header"
         ) {
@@ -97,8 +157,8 @@ enum AXLogicProElements {
     // MARK: - Mixer
 
     /// Find the mixer area.
-    static func getMixerArea() -> AXUIElement? {
-        guard let window = mainWindow() else { return nil }
+    static func getMixerArea(in window: AXUIElement? = mainWindow()) -> AXUIElement? {
+        guard let window else { return nil }
         // Logic Pro leaves AXIdentifier empty on these containers, so the mixer
         // has to be matched on AXDescription instead.
         //
@@ -130,17 +190,9 @@ enum AXLogicProElements {
         static let eq = "EQ"
     }
 
-    /// The channel strips, in mixer order.
-    static func mixerStrips() -> [AXUIElement] {
-        guard let mixer = getMixerArea() else { return [] }
-        return AXHelpers.getChildren(mixer)
-    }
-
-    /// One channel strip by its position in the mixer.
-    static func mixerStrip(at index: Int) -> AXUIElement? {
-        let strips = mixerStrips()
-        guard strips.indices.contains(index) else { return nil }
-        return strips[index]
+    static func stripName(_ strip: AXUIElement) -> String? {
+        AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
+            .flatMap { AXHelpers.getValue($0) as? String }
     }
 
     /// Find a control inside a channel strip by its AXDescription.
@@ -152,45 +204,6 @@ enum AXLogicProElements {
         description: String
     ) -> AXUIElement? {
         AXHelpers.findDescendant(of: strip, role: role, description: description, maxDepth: 4)
-    }
-
-    /// Find a volume fader for a specific strip index within the mixer.
-    static func findFader(trackIndex: Int) -> AXUIElement? {
-        guard let strip = mixerStrip(at: trackIndex) else { return nil }
-        return stripControl(strip, role: kAXSliderRole, description: StripControl.volume)
-    }
-
-    /// Find the pan control for a strip in the mixer. Nil on strips that have none.
-    static func findPanKnob(trackIndex: Int) -> AXUIElement? {
-        guard let strip = mixerStrip(at: trackIndex) else { return nil }
-        return stripControl(strip, role: kAXSliderRole, description: StripControl.pan)
-    }
-
-    /// Find the master strip's volume fader. Logic Pro normally labels it
-    /// "Master"; "Stereo Out" is the output-strip fallback used by layouts
-    /// that do not expose a separate master strip.
-    static func findMasterFader() -> AXUIElement? {
-        let strips = mixerStrips()
-        let descriptions = strips.map { AXHelpers.getDescription($0) }
-        for index in masterStripCandidateIndices(descriptions: descriptions) {
-            if let fader = stripControl(
-                strips[index], role: kAXSliderRole, description: StripControl.volume
-            ) {
-                return fader
-            }
-        }
-        return nil
-    }
-
-    static func masterStripCandidateIndices(descriptions: [String?]) -> [Int] {
-        func indices(matching expectedDescription: String) -> [Int] {
-            descriptions.indices.filter {
-                descriptions[$0]?
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                    .localizedCaseInsensitiveCompare(expectedDescription) == .orderedSame
-            }
-        }
-        return indices(matching: "Master") + indices(matching: "Stereo Out")
     }
 
     // MARK: - Menu Bar

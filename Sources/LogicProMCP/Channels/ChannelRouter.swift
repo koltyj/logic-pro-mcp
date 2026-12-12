@@ -11,16 +11,20 @@ actor ChannelRouter {
     /// Static routing table: operation → ordered list of channels to try.
     /// Operations are prefixed by category (e.g., "transport.play", "track.mute").
     private static let routingTable: [String: [ChannelID]] = [
-        // Transport — MMC via CoreMIDI, fallback to keyboard, then AppleScript
-        "transport.play":             [.coreMIDI, .cgEvent, .appleScript],
-        "transport.stop":             [.coreMIDI, .cgEvent, .appleScript],
-        "transport.record":           [.coreMIDI, .cgEvent, .appleScript],
+        // Transport — Accessibility first: it presses Logic's own buttons and reads
+        // their state back. MMC is sent blind and Logic ignores it unless set up to
+        // receive it, so it is only a fallback (reported unverified).
+        "transport.play":             [.accessibility, .coreMIDI, .cgEvent, .appleScript],
+        "transport.stop":             [.accessibility, .coreMIDI, .cgEvent, .appleScript],
+        "transport.record":           [.accessibility, .coreMIDI, .cgEvent, .appleScript],
         "transport.pause":            [.coreMIDI, .cgEvent, .appleScript],
         "transport.rewind":           [.coreMIDI, .cgEvent],
         "transport.fast_forward":     [.coreMIDI, .cgEvent],
         "transport.toggle_cycle":     [.cgEvent, .accessibility],
         "transport.toggle_metronome": [.cgEvent, .accessibility],
-        "transport.set_tempo":        [.osc, .accessibility],
+        // Accessibility only: it reads the tempo back. OSC is fire-and-forget and
+        // Logic ignores it unless set up as an OSC control surface, yet the send "succeeds".
+        "transport.set_tempo":        [.accessibility],
         "transport.get_state":        [.accessibility],
         "transport.goto_position":    [.coreMIDI, .cgEvent],
 
@@ -46,16 +50,17 @@ actor ChannelRouter {
         "track.get_stack_kind":       [.accessibility],
         "track.close_stacks":         [.accessibility],
 
-        // Mixer — OSC primary for continuous, AX fallback
+        // Mixer — Accessibility only: it reads every write back. OSC sends are
+        // fire-and-forget and Logic ignores them unless set up as an OSC control surface.
         "mixer.get_state":            [.accessibility],
-        "mixer.set_volume":           [.osc, .accessibility],
-        "mixer.set_pan":              [.osc, .accessibility],
-        "mixer.set_send":             [.osc, .accessibility],
+        "mixer.set_volume":           [.accessibility],
+        "mixer.set_pan":              [.accessibility],
+        "mixer.set_send":             [.accessibility],
         "mixer.set_output":           [.accessibility],
         "mixer.set_input":            [.accessibility],
         "mixer.get_channel_strip":    [.accessibility],
         "mixer.set_master_volume":    [.accessibility],
-        "mixer.set_output_volume":    [.osc, .accessibility],
+        "mixer.set_output_volume":    [.accessibility],
         "mixer.get_bus_routing":      [.accessibility],
         "mixer.toggle_eq":            [.accessibility],
         "mixer.reset_strip":          [.accessibility],
@@ -207,6 +212,9 @@ actor ChannelRouter {
                 return result
             case .unverified:
                 Log.debug("\(operation) was sent via \(channelID.rawValue) without Logic readback", subsystem: "router")
+                return result
+            case .terminalError:
+                Log.debug("\(operation) cannot be retried safely after \(channelID.rawValue), stopping retries", subsystem: "router")
                 return result
             case .error(let msg):
                 Log.debug("\(operation) failed via \(channelID.rawValue): \(msg), trying next", subsystem: "router")

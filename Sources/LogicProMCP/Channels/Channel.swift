@@ -4,19 +4,21 @@ import Foundation
 enum ChannelResult: Sendable {
     case success(String)
     case unverified(String)
+    case terminalError(String)
     case error(String)
 
-    /// True when the channel accepted the operation, even if Logic cannot confirm the outcome.
     var isSuccess: Bool {
-        if case .error = self { return false }
-        return true
+        switch self {
+        case .success, .unverified: true
+        case .terminalError, .error: false
+        }
     }
 
     var message: String {
         switch self {
         case .success(let msg): return msg
         case .unverified(let msg): return msg
-        case .error(let msg): return msg
+        case .terminalError(let msg), .error(let msg): return msg
         }
     }
 }
