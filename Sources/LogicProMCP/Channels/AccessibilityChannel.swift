@@ -10,7 +10,6 @@ actor AccessibilityChannel: Channel {
     let id: ChannelID = .accessibility
 
     func start() async throws {
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
         // Verify AX trust. If not trusted, the process needs to be added to
         // System Preferences > Privacy & Security > Accessibility.
         let trusted = PermissionChecker.checkAccessibility()

@@ -72,7 +72,11 @@ enum AXLogicProElements {
             AXHelpers.findChild(of: window, role: kAXToolbarRole),
         ].compactMap { $0 }
         if !containers.isEmpty { return containers }
-        let legacy = AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport")
+        let legacy = PaneSearch.first(
+            in: AXHelpers.getChildren(window), limitPerPane: 30, children: AXHelpers.getChildren
+        ) {
+            AXHelpers.getRole($0) == kAXGroupRole && AXHelpers.getIdentifier($0) == "Transport"
+        }
         return legacy.map { [$0] } ?? []
     }
 
@@ -206,20 +210,26 @@ enum AXLogicProElements {
     /// Find the track header area containing individual track rows.
     static func getTrackHeaders(in window: AXUIElement? = mainWindow()) -> AXUIElement? {
         guard let window else { return nil }
-        if let area = AXHelpers.findDescendant(
-            of: window, role: kAXGroupRole, description: AXLabels.tracksHeader
-        ) {
-            return area
+        let panes = AXHelpers.getChildren(window)
+        // The header sits in the pane it is named after ("Tracks header" in "Tracks"), so look there first.
+        let tracks = panes.filter { pane in
+            guard let name = AXHelpers.getDescription(pane), !name.isEmpty else { return false }
+            return AXLabels.tracksHeader.variants.contains { $0.hasPrefix(name) }
         }
-        // Legacy fallbacks for older Logic Pro versions.
-        if let area = AXHelpers.findDescendant(of: window, role: kAXListRole, identifier: "Track Headers") {
-            return area
+        // Older Logic versions: a list or scroll area with an identifier, or else an outline.
+        var outline: AXUIElement?
+        let area = PaneSearch.first(in: tracks + panes, children: AXHelpers.getChildren) { element in
+            switch AXHelpers.getRole(element) {
+            case kAXGroupRole: return AXLabels.tracksHeader.matches(AXHelpers.getDescription(element))
+            case kAXListRole: return AXHelpers.getIdentifier(element) == "Track Headers"
+            case kAXScrollAreaRole: return AXHelpers.getIdentifier(element) == "Tracks"
+            case kAXOutlineRole:
+                outline = outline ?? element
+                return false
+            default: return false
+            }
         }
-        // Fallback: look for an AXScrollArea containing AXRow or AXGroup children
-        if let area = AXHelpers.findDescendant(of: window, role: kAXScrollAreaRole, identifier: "Tracks") {
-            return area
-        }
-        return AXHelpers.findDescendant(of: window, role: kAXOutlineRole, maxDepth: 5)
+        return area ?? outline
     }
 
     /// Find a track header at a specific index (0-based).
