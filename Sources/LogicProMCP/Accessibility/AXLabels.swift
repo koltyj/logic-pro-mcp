@@ -56,6 +56,7 @@ enum AXLabels {
     static let controlBar = make("controlBar", ["Control Bar", "控制列"])
     static let tracksHeader = make("tracksHeader", ["Tracks header", "音軌 標題"])
     static let mixer = make("mixer", ["Mixer", "混音器"])
+    static let markerList = make("markerList", ["Marker List"])
 
     // MARK: Channel strip controls
     // The stand-alone Mixer window (Cmd+2) uses the untranslated key "volumeFader".

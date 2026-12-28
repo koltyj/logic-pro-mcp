@@ -199,10 +199,22 @@ enum AXLogicProElements {
         }
     }
 
-    static func markerListWindow() -> AXUIElement? {
+    /// The Marker List window, by its title or, when `previous` is given, as the one window
+    /// with a table that was not open before (its title is localized).
+    static func markerListWindow(openedAfter previous: [AXUIElement]? = nil) -> AXUIElement? {
         guard let app = appRoot() else { return nil }
         let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
-        return windows.first { (AXHelpers.getTitle($0) ?? "").hasSuffix("Marker List") }
+        if let titled = windows.first(where: { window in
+            AXLabels.markerList.variants.contains { (AXHelpers.getTitle(window) ?? "").hasSuffix($0) }
+        }) {
+            return titled
+        }
+        guard let previous else { return nil }
+        let opened = windows.filter { window in
+            !previous.contains { CFEqual($0, window) }
+                && AXHelpers.findDescendant(of: window, role: kAXTableRole, maxDepth: 6) != nil
+        }
+        return opened.count == 1 ? opened[0] : nil
     }
 
     // MARK: - Tracks

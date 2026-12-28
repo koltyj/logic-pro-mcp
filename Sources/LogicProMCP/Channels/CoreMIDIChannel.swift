@@ -26,6 +26,9 @@ actor CoreMIDIChannel: Channel {
         guard !stopped else {
             return .error("CoreMIDI channel is stopped; message not sent")
         }
+        if operation == "midi.list_ports" {
+            return .success(await engine.portListJSON())
+        }
         do {
             try await engine.start()  // no-op once running
         } catch {
@@ -238,9 +241,6 @@ actor CoreMIDIChannel: Channel {
                 return .error("SysEx must start with F0 and end with F7")
             }
             return Self.delivery(await engine.sendSysEx(bytes), "SysEx (\(bytes.count) bytes)")
-
-        case "midi.list_ports":
-            return .success(await engine.portListJSON())
 
         case "midi.create_virtual_port":
             let name = params["name"] ?? "LogicProMCP-Virtual"

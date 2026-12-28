@@ -219,7 +219,10 @@ actor AccessibilityChannel: Channel {
                   }).first else {
                 return .error("Could not choose File > New in Logic")
             }
-            let previous = AXLogicProElements.mainWindow()
+            guard let app = AXLogicProElements.appRoot(),
+                  let previous: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) else {
+                return .error("Cannot read Logic's open windows")
+            }
             guard AXHelpers.performAction(item, kAXPressAction) else {
                 return .error("Logic did not accept File > New")
             }
@@ -228,7 +231,7 @@ actor AccessibilityChannel: Channel {
                     return .terminal("New project needs a response: \(AXLogicProElements.describeDialog(dialog))")
                 }
                 if let window = AXLogicProElements.mainWindow(),
-                   !(previous.map { CFEqual($0, window) } ?? false),
+                   !previous.contains(where: { CFEqual($0, window) }),
                    AXLogicProElements.getTrackHeaders() != nil {
                     return .success("Opened a new project")
                 }
@@ -365,10 +368,13 @@ actor AccessibilityChannel: Channel {
         }
         guard let before = count(), before + delta >= 0 else { return .error("Cannot read Logic's track list") }
         if let failure = pressMenuItem(menuPath) { return .error(failure) }
-        guard await AXHelpers.poll(seconds: 2, { count() == before + delta ? true : nil }) != nil else {
+        // An open stack adds or removes its child rows too, so accept any change in the expected direction.
+        guard let after = await AXHelpers.poll(seconds: 2, {
+            count().flatMap { ($0 - before).signum() == delta.signum() ? $0 : nil }
+        }) else {
             return .terminal("Track count did not confirm \(menuPath.last ?? "track command"). Check Logic before retrying.")
         }
-        return .success("{\"track_count\":\(before + delta)}")
+        return .success("{\"track_count\":\(after)}")
     }
 
     /// Turn a Control Bar button on or off, or flip it when `target` is nil, and confirm it
@@ -997,11 +1003,17 @@ actor AccessibilityChannel: Channel {
     /// many markers: an open list keeps showing its old rows for a moment after a change.
     private func readMarkers(expecting count: Int? = nil) async -> [MarkerState]? {
         let existing = AXLogicProElements.markerListWindow()
+        var previous: [AXUIElement]?
         if existing == nil {
-            guard let item = AXLogicProElements.menuItem(path: ["Navigate", "Open Marker List"]) else { return nil }
+            guard let app = AXLogicProElements.appRoot(),
+                  let item = AXLogicProElements.menuItem(path: ["Navigate", "Open Marker List"]) else { return nil }
+            previous = AXHelpers.getAttribute(app, kAXWindowsAttribute)
+            guard previous != nil else { return nil }
             AXHelpers.performAction(item, kAXPressAction)
         }
-        guard let window = await AXHelpers.poll(seconds: 2, AXLogicProElements.markerListWindow) else { return nil }
+        guard let window = await AXHelpers.poll(seconds: 2, {
+            AXLogicProElements.markerListWindow(openedAfter: previous)
+        }) else { return nil }
         defer {
             if existing == nil, let close: AXUIElement = AXHelpers.getAttribute(window, kAXCloseButtonAttribute) {
                 AXHelpers.performAction(close, kAXPressAction)
@@ -1013,7 +1025,10 @@ actor AccessibilityChannel: Channel {
             let rows = children.filter { AXHelpers.getRole($0) == kAXRowRole }
             if rows.isEmpty {
                 let labels = AXHelpers.findAllDescendants(of: window, role: kAXStaticTextRole, maxDepth: 6)
-                guard labels.contains(where: { AXValueExtractors.extractTextValue($0)?.lowercased() == "0 markers" }) else { return nil }
+                // The count label is localized ("0 markers"), but always starts with the number.
+                guard labels.contains(where: {
+                    AXValueExtractors.extractTextValue($0)?.range(of: #"^0\s"#, options: .regularExpression) != nil
+                }) else { return nil }
             }
             var markers: [MarkerState] = []
             for (index, row) in rows.enumerated() {
