@@ -1,6 +1,12 @@
 /// Compares the track names before and after one track was added or deleted, to tell whether
 /// Logic changed the track that was asked for.
 enum TrackListChange: Equatable {
+    /// Whether exactly this row is selected. A row whose selection could not be read (nil) may be
+    /// selected too, and the command would then include it.
+    static func isOnlySelection(_ row: Int, in selection: [Bool?]) -> Bool {
+        selection.indices.contains(row) && selection.indices.allSatisfy { selection[$0] == ($0 == row) }
+    }
+
     case create
     case duplicate(Int)
     case delete(Int)

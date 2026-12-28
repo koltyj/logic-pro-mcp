@@ -38,7 +38,7 @@
 - `logic://transport/state` reads play, record, tempo and position from Logic 13's Control Bar.
 - Creating, duplicating and deleting tracks brings Logic to the front first, because Logic disables those menu commands in the background.
 - Undo and redo fall back to Cmd+Z and Shift+Cmd+Z when Logic's Edit menu is not in English. In English they are confirmed from the Edit menu.
-- flatten_stack, stack_add and stack_remove work only on a stack that is proven to be a folder stack, because flattening a summing stack deletes its plug-ins. The proof comes from the stack's own track header and is checked again right before flattening. If the headers hide Volume or Pan, the commands say so and change nothing.
+- flatten_stack, stack_add and stack_remove work only on a stack that is proven to be a folder stack, because flattening a summing stack deletes its plug-ins. The only proof is the stack's own track header, checked again right before flattening. If that doesn't settle it, the commands say what to show in the track headers and change nothing.
 - `logic://mixer` names strips by their name field. In a large project Logic described some strips with numbers, so 17 of 63 had wrong names, and set_master_volume could not find the master.
 - Closing stacks, mute, solo and arm work on tracks scrolled out of view. The server used to click where the track would have been. No click is sent when another app's window, such as a macOS permission prompt, is at that spot.
 - stack_add and stack_remove work on the last stack in the project.

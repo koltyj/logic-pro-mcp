@@ -450,7 +450,7 @@ actor AccessibilityChannel: Channel {
                     return .failure(AXFailure("Track \(row) ('\(before[row])') is a track stack, and the command would include the tracks inside it. Do it in Logic, or use flatten_stack first. Nothing was changed."))
                 }
                 let selection = rows.map { AXValueExtractors.rowSelection($0.element) }
-                guard selection.indices.allSatisfy({ selection[$0] == ($0 == row) }) else {
+                guard TrackListChange.isOnlySelection(row, in: selection) else {
                     return .failure(AXFailure("Could not confirm that only track \(row) is selected, so nothing was changed"))
                 }
             }
@@ -869,9 +869,12 @@ actor AccessibilityChannel: Channel {
         case .failure(let failure): return .error(failure.message)
         }
         guard let project = ProjectWindow.target?.project else { return .error("No project to color") }
-        let isNewLog = UndoLog.window(of: project) == nil
-        if isNewLog, await pressMenu(UndoLog.menuPath) == nil {
-            openedUndoLog = await AXHelpers.poll(seconds: 2) { UndoLog.window(of: project) }
+        var logWindow = UndoLog.window(of: project)
+        var isNewLog = false
+        if logWindow == nil, await pressMenu(UndoLog.menuPath) == nil {
+            logWindow = await AXHelpers.poll(seconds: 2) { UndoLog.window(of: project) }
+            openedUndoLog = logWindow
+            isNewLog = logWindow != nil
         }
         if Self.colorPalette() == nil {
             if let failure = await pressMenu(["Track", "Assign Track Color…"]) {
@@ -900,7 +903,10 @@ actor AccessibilityChannel: Channel {
         guard await ProcessUtils.ensureLogicFrontmost() else {
             return .error("Could not bring Logic Pro to the front to use the color palette")
         }
-        func log() -> UndoLog? { UndoLog.window(of: project).flatMap(UndoLog.read) }
+        func log() -> UndoLog? {
+            guard let logWindow else { return nil }
+            return (try? AXReadBudget.run(seconds: 2) { UndoLog.read(logWindow) }.get()) ?? nil
+        }
         var before = log()
         if isNewLog {
             // A window that just opened can still be filling its list.
@@ -929,11 +935,16 @@ actor AccessibilityChannel: Channel {
                 }
                 return .error("Could not click Color \(color): another window is covering Logic's palette. Nothing was changed.")
             }
+            guard let before else {
+                // Nothing to compare with. Give Logic a moment to take the click before its windows close.
+                try? await Task.sleep(for: .milliseconds(200))
+                break
+            }
             change = await AXHelpers.poll(seconds: 1) { () -> UndoLog.Change? in
-                guard let before, let now = log(), case .recorded = UndoLog.change(from: before, to: now) else { return nil }
+                guard let now = log(), case .recorded = UndoLog.change(from: before, to: now) else { return nil }
                 return .recorded
             }
-            if change == nil, let before, let now = log() { change = UndoLog.change(from: before, to: now) }
+            if change == nil, let now = log() { change = UndoLog.change(from: before, to: now) }
             guard case .nothing? = change else { break }
         }
         let result = TrackColorResult(tracks: rows, color: color, change: change, repeatBlocked: repeatBlocked)
@@ -1059,42 +1070,29 @@ actor AccessibilityChannel: Channel {
         return encodeResult(StackResult(stackIndex: stackIndex, kind: kindLabel, tracks: rows, name: params["name"]))
     }
 
-    private static func unknownStackKind(_ index: Int) -> String {
-        "Could not tell whether stack \(index) is a folder or a summing stack, so nothing was changed. Flattening a summing "
-            + "stack deletes its channel strip and plug-ins. Show Volume and Pan in the track headers "
-            + "(Track > Configure Track Header), keep the Mixer open, and try again."
-    }
-
-    /// The stack's kind from its own track header, never from a Mixer strip matched to it. Menu state
-    /// was not a usable signal: it depended on the selection route.
-    private static func stackKind(at index: Int, in rows: [AXSnapshot]) -> StackKind? {
-        guard rows.indices.contains(index), AXValueExtractors.stackState(rows[index]) == true else { return nil }
-        let others = rows.indices.filter { $0 != index }.map { StackKind.Row(rows[$0]) }
-        if let kind = StackKind.of(StackKind.Row(rows[index]), among: others) { return kind }
-        guard let mixer = AXLogicProElements.getMixerArea(in: ProjectWindow.trackWindow) else { return nil }
-        let strips = AXHelpers.getChildren(mixer).map { AXSnapshot.read($0, depth: AXLogicProElements.stripDepth) }
-        func isStack(_ strip: AXSnapshot) -> Bool {
-            strip.children.contains { $0.role == kAXButtonRole && AXLabels.trackStack.matches($0.description) }
+    /// See `StackKind`. Mixer strips and menu states are not used: neither proves which stack they
+    /// belong to, and the menu's depended on the selection route.
+    private static func stackKind(at index: Int, in rows: [AXSnapshot]) -> Result<StackKind, AXFailure> {
+        let headers = rows.map { StackKind.Header($0, size: AXHelpers.frame($0.element)?.size) }
+        let others = headers.indices.filter { $0 != index }.map { headers[$0] }
+        return StackKind.of(headers[index], among: others).mapError {
+            AXFailure("Stack \(index) is not proven to be a folder stack, so nothing was changed. Flattening a summing stack "
+                + "deletes its channel strip and plug-ins. \($0.message)")
         }
-        let stacks = strips.filter(isStack)
-        guard strips.allSatisfy(\.isComplete) else { return nil }
-        return StackKind.ifEveryStackIsAFolder(
-            stackCount: rows.filter { AXValueExtractors.stackState($0) == true }.count,
-            stackStrips: stacks.map(ChannelStripReader.live.stackKind),
-            otherStripsShowPan: strips.contains { !isStack($0) && ChannelStripReader.live.stackKind(of: $0) == .summing }
-        )
     }
 
     private func getStackKind(params: [String: String]) -> ChannelResult {
         guard let index = params["index"].flatMap(Int.init) else {
             return .error("Missing or invalid 'index' parameter")
         }
-        guard let rows = AXLogicProElements.trackRows() else { return .error(Self.noTrackList) }
+        guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .error(Self.noTrackList) }
         guard rows.indices.contains(index), AXValueExtractors.stackState(rows[index]) == true else {
             return .error("Track \(index) is not a track stack")
         }
-        guard let kind = Self.stackKind(at: index, in: rows) else { return .error(Self.unknownStackKind(index)) }
-        return .success("{\"index\":\(index),\"kind\":\"\(kind.rawValue)\"}")
+        switch Self.stackKind(at: index, in: rows) {
+        case .success(let kind): return .success("{\"index\":\(index),\"kind\":\"\(kind.rawValue)\"}")
+        case .failure(let failure): return .error(failure.message)
+        }
     }
 
     /// Close every open stack, so each stack's tracks show up as a gap in
@@ -1154,6 +1152,9 @@ actor AccessibilityChannel: Channel {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
         }
+        guard let window = ProjectWindow.trackWindow else {
+            return .error("Cannot locate Logic's project window")
+        }
         let stacksBefore: [SessionOrganizer.StackRow]
         switch Self.stackRows() {
         case .success(let stacks): stacksBefore = stacks
@@ -1165,24 +1166,32 @@ actor AccessibilityChannel: Channel {
         if let failure = await selectTracks([index]) {
             return .error(failure)
         }
-        // The last look before a change that can delete plug-ins: this stack, still the only one selected.
-        let kind: StackKind?
-        switch Self.bounded({ () -> Result<StackKind?, AXFailure> in
-            guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(Self.noTrackList)) }
-            let selected = rows.indices.filter { AXValueExtractors.rowSelection(rows[$0].element) == true }
-            guard selected == [index] else { return .failure(AXFailure("The selection changed, so stack \(index) was not flattened")) }
-            return .success(Self.stackKind(at: index, in: rows))
-        }) {
-        case .success(let found): kind = found
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front; it disables Track menu commands in the background")
+        }
+        if let failure = await ProjectWindow.writeError() { return .error(failure) }
+
+        // Nothing from here to the press suspends. Finding the command can open the menu, so it comes
+        // first, and the stack itself is checked last.
+        func prepare() -> Result<AXUIElement, AXFailure> {
+            menuCommand(["Track", "Flatten Stack"]).flatMap { command in
+                guard AXLogicProElements.isMainWindow(window) else {
+                    return .failure(AXFailure("Logic's main window changed, so nothing was sent"))
+                }
+                guard let rows = AXLogicProElements.trackRows(in: window) else { return .failure(AXFailure(Self.noTrackList)) }
+                guard TrackListChange.isOnlySelection(index, in: rows.map { AXValueExtractors.rowSelection($0.element) }) else {
+                    return .failure(AXFailure("Could not confirm that only stack \(index) is selected, so nothing was changed"))
+                }
+                return Self.stackKind(at: index, in: rows).flatMap {
+                    $0 == .folder ? .success(command) : .failure(AXFailure(
+                        "Track \(index) is a summing stack. Flattening it deletes its channel strip and plug-ins, so nothing was changed."))
+                }
+            }
+        }
+        switch Self.bounded(prepare) {
         case .failure(let failure): return .error(failure.message)
-        }
-        switch kind {
-        case .folder: break
-        case .summing: return .error("Track \(index) is a summing stack. Flattening it deletes its channel strip and plug-ins, so nothing was changed.")
-        case nil: return .error(Self.unknownStackKind(index))
-        }
-        if let failure = await pressMenu(["Track", "Flatten Stack"]) {
-            return .error(failure.message)
+        case .success(let command):
+            guard AXHelpers.performAction(command, kAXPressAction) else { return .error("Logic refused Track > Flatten Stack") }
         }
         guard await waitForStacks({ $0 < stacksBefore.count }) != nil else {
             return .error("Logic did not flatten the stack at track \(index)")
@@ -1819,7 +1828,7 @@ private struct StackResult: Encodable {
     let name: String?
 }
 
-private struct AXFailure: Error {
+struct AXFailure: Error {
     let message: String
     init(_ message: String) { self.message = message }
 }

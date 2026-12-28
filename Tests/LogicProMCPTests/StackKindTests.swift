@@ -1,40 +1,106 @@
+import ApplicationServices
 import XCTest
 @testable import LogicProMCP
 
-/// Flattening a summing stack deletes its channel strip and plug-ins. The controls are the ones
-/// recorded from Logic 13 track headers and Mixer strips.
+/// Flattening a summing stack deletes its channel strip and plug-ins, so a stack is a folder only
+/// when its own header proves it. The headers are the ones recorded in Logic 13.
 final class StackKindTests: XCTestCase {
-    private let audio = StackKind.Row(hasVolume: true, hasPan: true, canRecord: true, height: 65)
-    private let folder = StackKind.Row(hasVolume: true, height: 65)
-    private let summing = StackKind.Row(hasVolume: true, hasPan: true, canRecord: true, height: 65)
-
-    func testTheHeaderTellsAFolderFromASummingStack() {
-        XCTAssertEqual(StackKind.of(folder, among: [audio, summing]), .folder)
-        XCTAssertEqual(StackKind.of(summing, among: [audio, folder]), .summing)
-        XCTAssertEqual(StackKind.of(.init(hasVolume: true, canRecord: true, height: 65), among: [audio]), .summing)
+    private func control(_ role: String, _ description: String?, reads: String? = nil) -> AXSnapshot {
+        var control = AXSnapshot(element: AXUIElementCreateSystemWide())
+        control.role = role
+        control.description = description
+        control.valueDescription = reads
+        return control
     }
 
-    /// Recorded: a session whose headers hide pan. A summing stack looks like a folder there.
-    func testAHiddenPanKnobDoesNotMakeAFolder() {
-        let withoutPan = StackKind.Row(hasVolume: true, canRecord: true, height: 48)
-        XCTAssertNil(StackKind.of(.init(hasVolume: true, height: 48), among: [withoutPan, withoutPan]))
-        XCTAssertNil(StackKind.of(.init(hasVolume: true, height: 30), among: [audio]), "a shorter header can drop controls")
-        XCTAssertNil(StackKind.of(.init(height: 65), among: [audio]), "no volume, so this header is not fully shown")
-        XCTAssertNil(StackKind.of(.init(isComplete: false, hasVolume: true, height: 65), among: [audio]))
-        XCTAssertNil(StackKind.of(.init(hasVolume: true, hasUnknownSlider: true, height: 65), among: [audio]), "it could be pan")
-        XCTAssertNil(StackKind.of(folder, among: []))
+    private var volume: AXSnapshot {
+        var volume = control(kAXSliderRole, "Volume", reads: "+0.0 dB")
+        volume.children = [control(kAXValueIndicatorRole, "Volume")]
+        return volume
+    }
+    private var pan: AXSnapshot { control(kAXSliderRole, "", reads: "0 Pan") }
+    private var record: AXSnapshot { control(kAXCheckBoxRole, "Record Enable") }
+    private var input: AXSnapshot { control(kAXCheckBoxRole, "Input Monitoring") }
+
+    /// The seven controls of every folder stack recorded, and any extra ones.
+    private func stack(_ extra: [AXSnapshot] = [], ending: String = "", without: Set<String> = []) -> AXSnapshot {
+        var header = control(kAXLayoutItemRole, "Track 2 “Drums”" + ending)
+        header.children = [
+            control(kAXRadioButtonRole, "Has Focus"), control(kAXSplitterRole, "Individual Track Zoom"),
+            control(kAXDisclosureTriangleRole, ""), control(kAXCheckBoxRole, "Mute"), control(kAXCheckBoxRole, "Solo"),
+            volume, control(kAXTextFieldRole, "Drums"),
+        ].filter { !without.contains($0.description ?? "") } + extra
+        return header
+    }
+    private var audio: AXSnapshot {
+        var header = stack([pan, record, input])
+        header.children.removeAll { $0.role == kAXDisclosureTriangleRole }
+        return header
     }
 
-    func testAListOfOnlyFoldersIsSettledByEveryStackStripTogether() {
-        func kind(_ strips: [StackKind?], stacks: Int = 2, pan: Bool = true) -> StackKind? {
-            StackKind.ifEveryStackIsAFolder(stackCount: stacks, stackStrips: strips, otherStripsShowPan: pan)
-        }
-        XCTAssertEqual(kind([.folder, .folder]), .folder)
-        XCTAssertEqual(kind([.folder, .folder, .folder]), .folder, "a hidden stack is a folder too")
-        XCTAssertNil(kind([.folder, .summing]))
-        XCTAssertNil(kind([.folder, nil]))
-        XCTAssertNil(kind([.folder]), "one stack has no strip")
-        XCTAssertNil(kind([.folder, .folder], pan: false), "the Mixer can hide pan as well")
-        XCTAssertNil(kind([], stacks: 0))
+    private let full = CGSize(width: 325, height: 65)
+
+    private func kind(_ header: AXSnapshot, size: CGSize? = CGSize(width: 325, height: 65),
+                      among others: [(AXSnapshot, CGSize?)]) -> StackKind? {
+        try? StackKind.of(StackKind.Header(header, size: size),
+                          among: others.map { StackKind.Header($0.0, size: $0.1) }).get()
+    }
+
+    func testAFolderShowsOnlyTheFolderControlsNextToAHeaderThatShowsTheRest() {
+        XCTAssertEqual(kind(stack(), among: [(audio, full)]), .folder)
+        XCTAssertEqual(kind(stack(ending: ", mute"), among: [(audio, full)]), .folder)
+        XCTAssertEqual(kind(stack([pan, record, input]), among: [(audio, full)]), .summing)
+        XCTAssertEqual(kind(stack([record]), among: [(audio, full)]), .summing)
+    }
+
+    /// Hidden pan makes a summing stack look like a folder. Only another header can rule that out;
+    /// counting stack strips in the Mixer could take a hidden folder stack for this one.
+    func testAFolderIsRefusedWhenNoHeaderShowsPanAndRecordEnable() {
+        var withoutPan = audio, withoutRecord = audio
+        withoutPan.children.removeAll { $0.valueDescription == "0 Pan" }
+        withoutRecord.children.removeAll { $0.description == "Record Enable" || $0.description == "Input Monitoring" }
+        XCTAssertNil(kind(stack(), among: []))
+        XCTAssertNil(kind(stack(), among: [(stack(), full), (stack(), full)]), "only folder-like stacks")
+        XCTAssertNil(kind(stack(), among: [(withoutPan, full)]))
+        XCTAssertNil(kind(stack(), among: [(withoutRecord, full)]), "a summing stack with another pan control would show neither")
+    }
+
+    /// Logic drops controls in small headers, and a frame that could not be read counted as height 0.
+    func testAFolderIsRefusedUnlessBothSizesAreKnownAndTheOtherHeaderIsNoLarger() {
+        XCTAssertNil(kind(stack(), among: [(audio, nil)]))
+        XCTAssertNil(kind(stack(), size: nil, among: [(audio, full)]))
+        XCTAssertNil(kind(stack(), size: nil, among: [(audio, nil)]))
+        XCTAssertNil(kind(stack(), size: .zero, among: [(audio, .zero)]))
+        XCTAssertNil(kind(stack(), size: CGSize(width: 325, height: 30), among: [(audio, full)]))
+        XCTAssertNil(kind(stack(), size: CGSize(width: 200, height: 65), among: [(audio, full)]))
+        XCTAssertEqual(kind(stack(), size: CGSize(width: 325, height: 80), among: [(audio, full)]), .folder)
+    }
+
+    func testAFolderIsRefusedWhenAnythingInItsHeaderIsNotRecognized() {
+        var unread = control(kAXSliderRole, nil), withUnreadChild = volume, unreadHeader = stack()
+        unread.isComplete = false
+        withUnreadChild.children[0].isComplete = false
+        unreadHeader.isComplete = false
+        let headers: [(String, AXSnapshot)] = [
+            ("a surround panner", stack([control(kAXGroupRole, "Surround Panner")])),
+            ("a binaural pan knob", stack([control(kAXSliderRole, "", reads: "Binaural")])),
+            ("a knob without a value", stack([control(kAXSliderRole, "")])),
+            ("a button this server does not know", stack([control(kAXCheckBoxRole, "Freeze")])),
+            ("a control that was not read", stack([unread])),
+            ("a value indicator that was not read", stack([withUnreadChild], without: ["Volume"])),
+            ("a header that was not read", unreadHeader),
+            ("no volume", stack(without: ["Volume"])),
+            ("No Output", stack(ending: ", no output")),
+        ]
+        for (what, header) in headers { XCTAssertNil(kind(header, among: [(audio, full)]), what) }
+    }
+
+    /// A row whose selection cannot be read may be selected too, and would be flattened as well.
+    func testAnUnreadableSelectionIsNotTheOnlySelection() {
+        XCTAssertTrue(TrackListChange.isOnlySelection(1, in: [false, true, false]))
+        XCTAssertFalse(TrackListChange.isOnlySelection(1, in: [nil, true, false]))
+        XCTAssertFalse(TrackListChange.isOnlySelection(1, in: [true, true, false]))
+        XCTAssertFalse(TrackListChange.isOnlySelection(1, in: [false, nil, false]))
+        XCTAssertFalse(TrackListChange.isOnlySelection(3, in: [false, false, false]))
     }
 }

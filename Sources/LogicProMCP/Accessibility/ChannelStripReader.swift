@@ -1,29 +1,10 @@
 import ApplicationServices
 
-/// Decides what a channel strip is, and only from a complete read. Closures so tests can fake Logic.
+/// Reads a channel strip's inserts, and only from a complete read. Closures so tests can fake Logic.
 struct ChannelStripReader<Element> {
     let children: (Element) -> Reading<[Element]>
     let role: (Element) -> Reading<String>
     let label: (Element) -> Reading<String>
-
-    /// A summing stack has its own audio channel strip, with a pan control among the strip's
-    /// children; a folder stack's strip has only level controls (measured on Logic 13).
-    /// Nil when that cannot be settled. Flattening a summing stack deletes its plug-ins, so
-    /// "folder" needs every child read, a volume fader recognized, and no pan control.
-    func stackKind(of strip: Element) -> StackKind? {
-        guard case .value(let controls) = children(strip) else { return nil }
-        var hasFader = false
-        var complete = true
-        for control in controls {
-            switch label(control) {
-            case .value(let text) where AXLabels.pan.matches(text): return .summing
-            case .value(let text): hasFader = hasFader || AXLabels.volumeFader.matches(text)
-            case .absent: break
-            case .failed: complete = false
-            }
-        }
-        return complete && hasFader ? .folder : nil
-    }
 
     enum Inserts {
         case loaded([(name: String, slot: Element, bypass: Element)])
