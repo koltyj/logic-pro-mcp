@@ -60,6 +60,13 @@ jobs:
           [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
           chmod +x LogicProMCP
 
+      - name: Sign the joined binary
+        # The linker signs only the arm64 slice, so sign after lipo to cover both.
+        run: |
+          set -euo pipefail
+          codesign --force --sign - --identifier io.github.koltyj.logic-pro-mcp LogicProMCP
+          codesign --verify --strict --all-architectures --verbose=2 LogicProMCP
+
       - uses: actions/download-artifact@v8
         with:
           name: linux
@@ -91,6 +98,16 @@ jobs:
           sha="$(shasum -a 256 logic-pro-mcp.mcpb | cut -d' ' -f1)"
           jq --arg sha "$sha" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/logic-pro-mcp.mcpb" \
             '.packages[0].fileSha256 = $sha | .packages[0].identifier = $url' server.json > server.release.json
+
+      - name: Verify the packaged signatures
+        run: |
+          set -euo pipefail
+          mkdir -p verify/tarball verify/mcpb
+          tar xzf LogicProMCP-macOS-universal.tar.gz -C verify/tarball
+          unzip -q logic-pro-mcp.mcpb -d verify/mcpb
+          for binary in LogicProMCP verify/tarball/LogicProMCP verify/mcpb/server/LogicProMCP; do
+            codesign --verify --strict --all-architectures --verbose=2 "$binary"
+          done
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
