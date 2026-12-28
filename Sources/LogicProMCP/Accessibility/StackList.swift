@@ -47,10 +47,10 @@ enum StackList {
     }
 
     /// Prove that a stack is a folder. With every track inside closed stacks no other header shows the
-    /// controls to compare with, so a closed stack is opened for that. Returns the stack if it was opened.
+    /// controls to compare with, so a closed stack is opened for that. Returns the stack, and whether it was opened.
     static func proveFolder(
         at index: Int, isolation: isolated (any Actor)? = #isolation, read: Read, setOpen: SetOpen
-    ) async -> Result<Row?, AXFailure> {
+    ) async -> Result<(stack: Row, wasOpened: Bool), AXFailure> {
         let rows: [Row]
         switch await read() {
         case .success(let found): rows = found
@@ -59,20 +59,20 @@ enum StackList {
         guard rows.indices.contains(index), let arrow = rows[index].arrow else {
             return .failure(AXFailure("Track \(index) is not a track stack"))
         }
-        guard let refusal = refusal(at: index, in: rows) else { return .success(nil) }
+        let stack = rows[index]
+        guard let refusal = refusal(at: index, in: rows) else { return .success((stack, false)) }
         guard refusal.needsComparison, !arrow.isOpen else { return .failure(AXFailure(refusal.message)) }
 
-        let stack = rows[index]
         var reason = refusal.message
         if await setOpen(stack.number, true) == nil {
             switch await read() {
             case .failure(let failure): reason = failure.message
             case .success(let opened):
-                guard opened.indices.contains(index), opened[index].number == stack.number, opened[index].name == stack.name else {
-                    reason = "The track list changed, so nothing was changed. Try again."
+                guard isStill(stack, at: index, in: opened) else {
+                    reason = moved
                     break
                 }
-                guard let refusal = Self.refusal(at: index, in: opened) else { return .success(stack) }
+                guard let refusal = Self.refusal(at: index, in: opened) else { return .success((stack, true)) }
                 reason = refusal.message
             }
         }
@@ -100,6 +100,20 @@ enum StackList {
         let refusal = refusal(at: index, in: rows)
         if let refusal, !refusal.needsComparison || arrow.isOpen { return .failure(AXFailure(refusal.message)) }
 
+        let members: [Row], opened: [Row]
+        switch await look(into: index, in: rows, read: read, setOpen: setOpen) {
+        case .success(let found): (members, opened) = found
+        case .failure(let failure): return .failure(failure)
+        }
+        if members.contains(where: { $0.arrow != nil }) { return .failure(AXFailure("\(title) contains another stack, \(nested)")) }
+        if refusal != nil, let refusal = Self.refusal(at: index, in: opened) { return .failure(AXFailure(refusal.message)) }
+        let numbers = members.map(\.number)
+        // A track that Logic hides would be left out of the new stack.
+        guard let last = numbers.last, last > rows[index].number, numbers == Array((rows[index].number + 1)...last),
+              opened.first(where: { $0.number > last }).map({ $0.number == last + 1 }) ?? true else {
+            return .failure(AXFailure("Could not count the tracks in stack \(index), so nothing was changed. Show any hidden tracks and try again."))
+        }
+
         var inside: [Int: [Row]] = [:]
         var taken: [Int] = []
         for number in adding {
@@ -108,26 +122,12 @@ enum StackList {
                   let holder = rows[..<row].lastIndex(where: { $0.arrow.map { isTopLevel($0, in: rows) } ?? false }),
                   rows[holder].arrow?.isOpen == true, holder != index else { continue }
             if inside[holder] == nil {
-                switch await look(into: rows[holder], in: rows, read: read, setOpen: setOpen) {
+                switch await look(into: holder, in: rows, read: read, setOpen: setOpen) {
                 case .success(let found): inside[holder] = found.inside
                 case .failure(let failure): return .failure(failure)
                 }
             }
             if inside[holder]?.contains(where: { $0.number == number }) == true { taken.append(number) }
-        }
-
-        let members: [Row], opened: [Row]
-        switch await look(into: rows[index], in: rows, read: read, setOpen: setOpen) {
-        case .success(let found): (members, opened) = found
-        case .failure(let failure): return .failure(failure)
-        }
-        if members.contains(where: { $0.arrow != nil }) { return .failure(AXFailure("\(title) contains another stack, \(nested)")) }
-        if refusal != nil, let refusal = Self.refusal(at: index, in: opened) { return .failure(AXFailure(refusal.message)) }
-        let numbers = members.map(\.number)
-        // A track that Logic hides would be left out of the new stack.
-        guard let last = numbers.last, numbers == Array((rows[index].number + 1)...last),
-              opened.first(where: { $0.number > last }).map({ $0.number == last + 1 }) ?? true else {
-            return .failure(AXFailure("Could not count the tracks in stack \(index), so nothing was changed. Show any hidden tracks and try again."))
         }
         taken += adding.filter { numbers.contains($0) }
         return .success(Contents(first: rows[index].number + 1, last: last, taken: taken))
@@ -141,9 +141,9 @@ enum StackList {
 
     /// The rows inside a stack, and the whole list while it is open.
     private static func look(
-        into stack: Row, in rows: [Row], isolation: isolated (any Actor)? = #isolation, read: Read, setOpen: SetOpen
+        into index: Int, in rows: [Row], isolation: isolated (any Actor)? = #isolation, read: Read, setOpen: SetOpen
     ) async -> Result<(inside: [Row], opened: [Row]), AXFailure> {
-        let wasOpen = stack.arrow?.isOpen == true
+        let stack = rows[index], wasOpen = stack.arrow?.isOpen == true
         let problem = await setOpen(stack.number, !wasOpen)
         let other = problem == nil ? await read() : .success([])
         let left = await putBack(stack, open: wasOpen, setOpen: setOpen)
@@ -152,11 +152,17 @@ enum StackList {
         return other.flatMap { other in
             let opened = wasOpen ? rows : other
             let closed = Set((wasOpen ? other : rows).map(\.number))
-            guard other.contains(where: { $0.number == stack.number && $0.name == stack.name }) else {
-                return .failure(AXFailure("The track list changed, so nothing was changed. Try again."))
-            }
+            guard isStill(stack, at: index, in: other) else { return .failure(AXFailure(moved)) }
             return .success((opened.filter { !closed.contains($0.number) }, opened))
         }
+    }
+
+    private static let moved = "The track list changed, so nothing was changed. Try again."
+
+    /// Opening or closing a stack does not move it, so a stack in another row means that the user is
+    /// changing the list too.
+    private static func isStill(_ stack: Row, at index: Int, in rows: [Row]) -> Bool {
+        rows.indices.filter { rows[$0].number == stack.number && rows[$0].name == stack.name } == [index]
     }
 
     static func sentence(_ message: String) -> String { message.hasSuffix(".") ? message : message + "." }

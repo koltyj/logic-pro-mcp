@@ -614,6 +614,19 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertFalse(operations.contains("track.flatten_stack"))
     }
 
+    /// The track list is read again before the count, so another stack can be in that row by then.
+    func testTheCountOfAnotherStackIsNotUsed() async {
+        let tracks = [stackAt(0, "Drums", 1), numbered(1, "Kick", 2), numbered(2, "Snare", 3), stackAt(3, "Keys", 4), numbered(4, "Piano", 5)]
+        let channel = FakeLogicChannel(tracks: tracks, stackContents: .init(first: 2, last: 5, taken: []))
+        let (router, cache) = await setUp(channel)
+        let result = await TrackDispatcher.handle(
+            command: "stack_remove", params: ["stack": .int(3), "indices": .array([.int(4)])], router: router, cache: cache
+        )
+        XCTAssertTrue(result.isError == true, text(result))
+        let operations = await channel.calls.map(\.operation)
+        XCTAssertFalse(operations.contains("track.flatten_stack"))
+    }
+
     /// Refused calls used to close every stack first and could leave one closed.
     func testARefusedStackChangeTouchesNoOtherStack() async {
         let open = [stackAt(0, "Drums", 1), numbered(1, "Kick", 2), numbered(2, "Clap", 3)]

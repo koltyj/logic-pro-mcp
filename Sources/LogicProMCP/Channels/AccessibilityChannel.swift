@@ -1265,16 +1265,18 @@ actor AccessibilityChannel: Channel {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
         }
-        let opened: StackList.Row?
+        let stack: StackList.Row, wasOpened: Bool
         switch await StackList.proveFolder(at: index, read: { Self.stackList() }, setOpen: setStackAndSettle) {
-        case .success(let stack): opened = stack
+        case .success(let proven): (stack, wasOpened) = proven
         case .failure(let failure): return .error(failure.message)
         }
-        let result = await flattenFolder(at: index, params: params)
+        // The row may hold another stack by the time it is flattened.
+        let identity = ["number": String(stack.number), "name": stack.name]
+        let result = await flattenFolder(at: index, params: params.merging(identity) { requested, _ in requested })
         // After a failure, close it again if it is still there.
-        guard let opened, !result.isSuccess, case .success(let now) = Self.stackList(),
-              now.contains(where: { $0.number == opened.number && $0.name == opened.name && $0.arrow != nil }),
-              let left = await StackList.putBack(opened, open: false, setOpen: setStackAndSettle) else { return result }
+        guard wasOpened, !result.isSuccess, case .success(let now) = Self.stackList(),
+              now.contains(where: { $0.number == stack.number && $0.name == stack.name && $0.arrow != nil }),
+              let left = await StackList.putBack(stack, open: false, setOpen: setStackAndSettle) else { return result }
         return .error("\(StackList.sentence(result.message)) \(left)")
     }
 

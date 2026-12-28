@@ -290,7 +290,7 @@ struct TrackDispatcher {
         ])
         guard read.isSuccess else { return error(read.message) }
         guard let contents = try? JSONDecoder().decode(StackList.Contents.self, from: Data(read.message.utf8)),
-              contents.first <= contents.last else {
+              contents.first == stackNumber + 1, contents.first <= contents.last else {
             return error("Could not count the tracks in stack \(stack)")
         }
         let members = contents.first...contents.last

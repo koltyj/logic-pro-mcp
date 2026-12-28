@@ -18,6 +18,9 @@ final class StackListTests: XCTestCase {
         /// Stacks whose arrow stops working after this many changes.
         var changesLeft = Int.max
         var showsRecordEnable = true
+        /// What the user does to the list while the first stack is open or closed for the check.
+        var meanwhile: ([StackList.Row]) -> [StackList.Row] = { $0 }
+        private var reads = 0
 
         init(_ tracks: [Track], open: Set<Int>) {
             self.tracks = tracks
@@ -40,6 +43,11 @@ final class StackListTests: XCTestCase {
             return rows
         }
 
+        func read() -> Result<[StackList.Row], AXFailure> {
+            reads += 1
+            return .success(reads == 2 ? meanwhile(rows) : rows)
+        }
+
         func set(_ number: Int, _ isOpen: Bool) -> String? {
             guard open.contains(number) != isOpen else { return nil }
             guard changesLeft > 0 else { return "Could not click" }
@@ -51,11 +59,11 @@ final class StackListTests: XCTestCase {
     }
 
     private func contents(_ rail: Rail, _ index: Int, adding: [Int] = []) async -> Result<StackList.Contents, AXFailure> {
-        await StackList.contents(of: index, adding: adding, read: { .success(rail.rows) }, setOpen: { rail.set($0, $1) })
+        await StackList.contents(of: index, adding: adding, read: { rail.read() }, setOpen: { rail.set($0, $1) })
     }
 
-    private func proof(_ rail: Rail, _ index: Int) async -> Result<StackList.Row?, AXFailure> {
-        await StackList.proveFolder(at: index, read: { .success(rail.rows) }, setOpen: { rail.set($0, $1) })
+    private func proof(_ rail: Rail, _ index: Int) async -> Result<(stack: StackList.Row, wasOpened: Bool), AXFailure> {
+        await StackList.proveFolder(at: index, read: { rail.read() }, setOpen: { rail.set($0, $1) })
     }
 
     private func message<T>(_ result: Result<T, AXFailure>) -> String {
@@ -128,7 +136,8 @@ final class StackListTests: XCTestCase {
     func testAClosedFolderIsOpenedForTheProofWhenNoOtherTrackIsVisible() async throws {
         let rail = organized()
         let opened = try await proof(rail, 0).get()
-        XCTAssertEqual(opened?.name, "Drums")
+        XCTAssertEqual(opened.stack.name, "Drums")
+        XCTAssertTrue(opened.wasOpened)
         XCTAssertEqual(rail.open, [1], "open until it is flattened, and Bass stays closed")
     }
 
@@ -147,6 +156,49 @@ final class StackListTests: XCTestCase {
             XCTAssertTrue(result.contains("is a summing stack"), result)
         }
         XCTAssertEqual(rail.touched, [])
+    }
+
+    /// The row from before was looked up in the newer list, which crashed the server when that was shorter.
+    func testAListThatMovesWhileTheStackIsOpenIsRefused() async {
+        let changes: [(String, ([StackList.Row]) -> [StackList.Row])] = [
+            ("shorter", { $0.filter { $0.name == "Bass" } }),
+            ("moved up", { $0.filter { $0.name != "Drums" } }),
+            ("moved down", { [$0[0]] + $0 }),
+            ("lost", { $0.filter { $0.name != "Bass" } }),
+            ("listed twice", { $0 + $0.filter { $0.name == "Bass" } }),
+            ("empty", { _ in [] }),
+        ]
+        for (what, change) in changes {
+            for read in [{ rail in self.message(await self.contents(rail, 1)) }, { rail in self.message(await self.proof(rail, 1)) }]
+                as [(Rail) async -> String] {
+                let rail = organized()
+                rail.meanwhile = change
+                let result = await read(rail)
+                XCTAssertEqual(result, "The track list changed, so nothing was changed. Try again.", what)
+                XCTAssertEqual(rail.open, [], what)
+            }
+        }
+    }
+
+    /// The only track that disappeared was above the empty stack, and the range up to it crashed the server.
+    func testAnEmptyStackIsRefusedWhileOtherStacksChange() async {
+        let tracks: [Rail.Track] = [.init(name: "A", isStack: true), .init(name: "Kick", level: 1), .init(name: "B", isStack: true),
+                                    .init(name: "Bass", level: 1), .init(name: "Empty", isStack: true), .init(name: "Pad")]
+        for changes in [false, true] {
+            let rail = Rail(tracks, open: [1, 5])
+            // The user closes A and opens B, so "Empty" stays in its row.
+            if changes { rail.meanwhile = { _ in Rail(tracks, open: [3]).rows } }
+            let result = await contents(rail, 3)
+            XCTAssertTrue(message(result).contains("Could not count the tracks in stack 3"), message(result))
+            XCTAssertEqual(rail.open, [1, 5])
+        }
+    }
+
+    func testAStackThatIsRefusedLeavesTheStackAboveATrackAlone() async {
+        let rail = nested(open: [1, 5, 7])
+        let result = await contents(rail, 3, adding: [2])
+        XCTAssertTrue(message(result).contains("contains another stack"), message(result))
+        XCTAssertEqual(rail.touched, [4, 4], "Vocals is only opened or closed once Sub is known to be fine")
     }
 
     func testAStackThatCannotBePutBackIsNamed() async {
