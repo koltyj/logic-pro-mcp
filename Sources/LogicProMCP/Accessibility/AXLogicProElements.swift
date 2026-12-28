@@ -199,22 +199,39 @@ enum AXLogicProElements {
         }
     }
 
-    /// The Marker List window, by its title or, when `previous` is given, as the one window
-    /// with a table that was not open before (its title is localized).
-    static func markerListWindow(openedAfter previous: [AXUIElement]? = nil) -> AXUIElement? {
-        guard let app = appRoot() else { return nil }
-        let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
-        if let titled = windows.first(where: { window in
-            AXLabels.markerList.variants.contains { (AXHelpers.getTitle(window) ?? "").hasSuffix($0) }
-        }) {
-            return titled
+    static func projectIdentity(of window: AXUIElement) -> ProjectIdentity? {
+        ProjectIdentity(title: AXHelpers.getTitle(window), document: documentURL(of: window))
+    }
+
+    enum MarkerListLookup {
+        case found(AXUIElement)
+        case none
+        /// A Marker List is open, but it belongs to another project or its project is unclear.
+        case notOurs
+    }
+
+    /// The Marker List of `project`. Its title is localized, so `previous`, the windows open
+    /// before the list was requested, also lets a new window with a table count as one.
+    static func markerList(of project: ProjectIdentity, openedAfter previous: [AXUIElement]? = nil) -> MarkerListLookup {
+        guard let app = appRoot(),
+              let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) else { return .none }
+        let lists = windows.filter { window in
+            if AXLabels.markerList.variants.contains(where: { (AXHelpers.getTitle(window) ?? "").hasSuffix($0) }) {
+                return true
+            }
+            guard let previous, !previous.contains(where: { CFEqual($0, window) }) else { return false }
+            return AXHelpers.findDescendant(of: window, role: kAXTableRole, maxDepth: 6) != nil
         }
-        guard let previous else { return nil }
-        let opened = windows.filter { window in
-            !previous.contains { CFEqual($0, window) }
-                && AXHelpers.findDescendant(of: window, role: kAXTableRole, maxDepth: 6) != nil
+        let owned = lists.filter { list in
+            let others = windows.filter { !CFEqual($0, list) && isProjectWindow($0) }
+            return project.owns(
+                title: AXHelpers.getTitle(list), document: documentURL(of: list),
+                noOtherProject: project.document != nil && !others.isEmpty
+                    && others.allSatisfy { documentURL(of: $0) == project.document }
+            )
         }
-        return opened.count == 1 ? opened[0] : nil
+        if owned.count == 1 { return .found(owned[0]) }
+        return lists.isEmpty ? .none : .notOurs
     }
 
     // MARK: - Tracks
@@ -322,41 +339,31 @@ enum AXLogicProElements {
         let bypassCheckbox: AXUIElement
     }
 
+    enum PluginSlots {
+        case loaded([PluginSlot])
+        case hidden(Int)
+        case unreadable
+    }
+
     /// Loaded insert plugins on a strip, top to bottom as shown on screen.
-    ///
-    /// A slot is a group that carries a bypass checkbox; empty slots are bare
-    /// buttons and are skipped. When the strip's insert area is collapsed (a
-    /// short mixer pane), Logic still exposes the groups but labels each one
-    /// with the generic "Audio Plug-in" text of the empty-slot button, and their
-    /// checkbox values are meaningless. Those are reported in `hiddenCount`
-    /// instead of being returned as plugins.
-    static func pluginSlots(in strip: AXUIElement) -> (slots: [PluginSlot], hiddenCount: Int) {
-        let children = AXHelpers.getChildren(strip)
-        let buttonLabels = Set(children.compactMap { child -> String? in
-            AXHelpers.getRole(child) == kAXButtonRole ? AXHelpers.getDescription(child) : nil
-        })
-        var found: [(name: String, y: Double, box: AXUIElement)] = []
-        var hidden = 0
-        for child in children where AXHelpers.getRole(child) == kAXGroupRole {
-            guard let bypass = AXHelpers.findChild(
-                of: child, role: kAXCheckBoxRole, description: AXLabels.bypass
-            ) else { continue }
-            let name = AXHelpers.getDescription(child) ?? AXHelpers.getTitle(child) ?? ""
-            if name.isEmpty || buttonLabels.contains(name) {
-                hidden += 1
-                continue
+    static func pluginSlots(in strip: AXUIElement) -> PluginSlots {
+        switch ChannelStripReader.live.inserts(of: strip) {
+        case .unreadable: return .unreadable
+        case .hidden(let count): return .hidden(count)
+        case .loaded(let inserts):
+            var placed: [(name: String, y: Double, box: AXUIElement)] = []
+            for insert in inserts {
+                guard let point = AXHelpers.getPosition(insert.slot) else { return .unreadable }
+                placed.append((insert.name, Double(point.y), insert.bypass))
             }
-            guard let point = AXHelpers.getPosition(child) else { hidden += 1; continue }
-            found.append((name, Double(point.y), bypass))
+            // AX child order runs bottom-up in Logic Pro 12; screen order is what users see.
+            let ordered = placed.enumerated()
+                .sorted { ($0.element.y, $0.offset) < ($1.element.y, $1.offset) }
+                .map(\.element)
+            return .loaded(ordered.enumerated().map {
+                PluginSlot(index: $0.offset, name: $0.element.name, bypassCheckbox: $0.element.box)
+            })
         }
-        // AX child order runs bottom-up in Logic Pro 12; screen order is what users see.
-        let ordered = found.enumerated()
-            .sorted { ($0.element.y, $0.offset) < ($1.element.y, $1.offset) }
-            .map(\.element)
-        let slots = ordered.enumerated().map {
-            PluginSlot(index: $0.offset, name: $0.element.name, bypassCheckbox: $0.element.box)
-        }
-        return (slots, hidden)
     }
 
     // MARK: - Menu Bar

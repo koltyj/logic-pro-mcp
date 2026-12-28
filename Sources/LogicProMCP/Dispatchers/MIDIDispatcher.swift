@@ -14,7 +14,7 @@ struct MIDIDispatcher {
             let velocity: Int
             let channel: Int
             let durationMs: Int
-            switch InputValidation.int(params, keys: ["note"], default: 60, range: 0...127, label: "note") {
+            switch InputValidation.int(params, keys: ["note"], range: 0...127, label: "note") {
             case .success(let value): note = value
             case .failure(let message): return error(message)
             }
@@ -77,11 +77,11 @@ struct MIDIDispatcher {
             let controller: Int
             let value: Int
             let channel: Int
-            switch InputValidation.int(params, keys: ["controller"], default: 0, range: 0...127, label: "controller") {
+            switch InputValidation.int(params, keys: ["controller"], range: 0...127, label: "controller") {
             case .success(let parsed): controller = parsed
             case .failure(let message): return error(message)
             }
-            switch InputValidation.int(params, keys: ["value"], default: 0, range: 0...127, label: "value") {
+            switch InputValidation.int(params, keys: ["value"], range: 0...127, label: "value") {
             case .success(let parsed): value = parsed
             case .failure(let message): return error(message)
             }
@@ -102,7 +102,7 @@ struct MIDIDispatcher {
         case "send_program_change":
             let program: Int
             let channel: Int
-            switch InputValidation.int(params, keys: ["program"], default: 0, range: 0...127, label: "program") {
+            switch InputValidation.int(params, keys: ["program"], range: 0...127, label: "program") {
             case .success(let value): program = value
             case .failure(let message): return error(message)
             }
@@ -119,7 +119,7 @@ struct MIDIDispatcher {
         case "send_pitch_bend":
             let value: Int
             let channel: Int
-            switch InputValidation.int(params, keys: ["value"], default: 0, range: -8192...8191, label: "value") {
+            switch InputValidation.int(params, keys: ["value"], range: -8192...8191, label: "value") {
             case .success(let parsed): value = parsed
             case .failure(let message): return error(message)
             }
@@ -136,7 +136,7 @@ struct MIDIDispatcher {
         case "send_aftertouch":
             let value: Int
             let channel: Int
-            switch InputValidation.int(params, keys: ["value"], default: 0, range: 0...127, label: "value") {
+            switch InputValidation.int(params, keys: ["value"], range: 0...127, label: "value") {
             case .success(let parsed): value = parsed
             case .failure(let message): return error(message)
             }
@@ -202,7 +202,7 @@ struct MIDIDispatcher {
             if params["bar"] != nil {
                 return error("mmc_locate requires time as HH:MM:SS:FF; bar positions cannot be converted without tempo and time-signature context")
             }
-            let time = params["time"]?.stringValue ?? "00:00:00:00"
+            guard let time = params["time"]?.stringValue else { return error("mmc_locate requires time") }
             let result = await router.route(
                 operation: "mmc.locate",
                 params: ["time": time]

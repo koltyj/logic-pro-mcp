@@ -38,7 +38,9 @@ struct NavigateDispatcher {
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "toggle_view":
-            let view = params["view"]?.stringValue ?? "mixer"
+            guard let view = params["view"]?.stringValue else {
+                return CallTool.Result(content: [.text("toggle_view requires view")], isError: true)
+            }
             let operation: String
             switch view {
             case "mixer": operation = "view.toggle_mixer"

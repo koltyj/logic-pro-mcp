@@ -164,6 +164,18 @@ final class CoreMIDIChannelTests: XCTestCase {
         XCTAssertFalse(active, "start() must not create virtual MIDI ports")
     }
 
+    /// New virtual ports raise an alert inside a running Logic, so reading the list must not add any.
+    func testListingPortsDoesNotCreatePorts() async throws {
+        let engine = MIDIEngine()
+        let channel = CoreMIDIChannel(engine: engine)
+        try await channel.start()
+        let ports = await channel.execute(operation: "midi.list_ports", params: [:])
+        XCTAssertTrue(ports.isSuccess, ports.message)
+        let active = await engine.isActive
+        XCTAssertFalse(active)
+        await channel.stop()
+    }
+
     func testStoppedChannelIsUnavailable() async {
         let channel = CoreMIDIChannel(engine: MIDIEngine())
         await channel.stop()

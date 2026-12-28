@@ -125,6 +125,18 @@ final class TempoStepperTests: XCTestCase {
     }
 }
 
+final class LateAnswerTests: XCTestCase {
+    /// A busy Logic can apply a write after the timeout. Calling that a refusal stops a tempo or
+    /// rename that already happened and invites a second try.
+    func testATimeoutIsNotARefusal() {
+        XCTAssertTrue(AXHelpers.mayHaveActed(.success))
+        XCTAssertTrue(AXHelpers.mayHaveActed(.cannotComplete))
+        for refusal in [AXError.attributeUnsupported, .actionUnsupported, .invalidUIElement, .apiDisabled] {
+            XCTAssertFalse(AXHelpers.mayHaveActed(refusal), "\(refusal.rawValue)")
+        }
+    }
+}
+
 final class TempoRoutingTests: XCTestCase {
     /// OSC is fire-and-forget: Logic ignores it unless it is set up as an OSC
     /// control surface, and the send still "succeeds". Tempo must never take it.

@@ -109,7 +109,7 @@ public enum LogicProTools {
             arm, set_color, and track stacks (create_stack, flatten_stack, stack_add, stack_remove). \
             Track indexes are 0-based, top to bottom; read logic://tracks first to get them. To clean \
             up a whole session at once, use logic_organize instead. delete removes the track and its \
-            regions. flatten_stack, stack_add and stack_remove refuse summing stacks, because \
+            regions. delete and duplicate refuse track stacks. flatten_stack, stack_add and stack_remove refuse summing stacks, because \
             ungrouping one deletes its channel strip and plug-ins. Color and stack commands bring \
             Logic to the front.
             """,
@@ -148,7 +148,8 @@ public enum LogicProTools {
                 set_master_volume: {db} or {value}. Needs Logic's Mixer open (press X). Each write is \
                 read back from Logic; the result says the level Logic shows. \
                 list_plugins: {track}. bypass_plugin: {track, slot, bypassed}. Slots count visible \
-                loaded inserts from zero.
+                loaded inserts from zero. set_volume, set_pan, list_plugins and bypass_plugin need a \
+                track name no other track has.
                 """
         ),
         annotations: .init(destructiveHint: false, openWorldHint: false)
@@ -171,7 +172,8 @@ public enum LogicProTools {
                 "mmc_record", "mmc_locate",
             ],
             params: """
-                channel is 1-16 (default 1); other values are 0-127. send_note: {note, velocity, \
+                channel is 1-16 (default 1); other values are 0-127. velocity defaults to 100 and \
+                duration_ms to 500; everything else is required. send_note: {note, velocity, \
                 channel, duration_ms: 0-10000}. send_chord: {notes: [Int], velocity, channel, \
                 duration_ms}. send_cc: {controller, value, channel}. send_program_change: {program, \
                 channel}. send_pitch_bend: {value: -8192 to 8191, channel}. send_aftertouch: {value, \
@@ -235,7 +237,8 @@ public enum LogicProTools {
         inputSchema: schema(
             commands: ["new", "open", "save", "save_as", "close", "bounce", "launch", "quit"],
             params: """
-                bounce: {} opens the dialog. To export, pass {directory, filename, file_type?, bit_depth?, sample_rate?, overwrite?, timeout_seconds?}. \
+                bounce: {} opens the dialog. To export, pass {directory, filename, file_type?, bit_depth?, sample_rate?, overwrite?, timeout_seconds?}; \
+                the file is checked for type, sample rate and bit depth, but its length is not compared with the project. \
                 open: {path} to an existing .logicx project. save_as: {path} ending in .logicx in an \
                 existing folder.
                 """

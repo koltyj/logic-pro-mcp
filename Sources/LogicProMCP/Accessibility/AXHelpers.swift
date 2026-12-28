@@ -25,12 +25,18 @@ enum AXHelpers {
         return value as? T
     }
 
+    /// Whether Logic may have acted on a write or press. A timeout (kAXErrorCannotComplete) counts:
+    /// a press that opens a dialog does not answer in time although Logic acted on it, and a busy
+    /// Logic can apply a write late. Callers read the result back rather than send it again.
+    static func mayHaveActed(_ result: AXError) -> Bool {
+        result == .success || result == .cannotComplete
+    }
+
     /// Set an attribute value on an AX element.
-    /// Returns true on success, false on error.
+    /// False only when Logic refused it; see `mayHaveActed`.
     @discardableResult
     static func setAttribute(_ element: AXUIElement, _ attribute: String, _ value: CFTypeRef) -> Bool {
-        let result = AXUIElementSetAttributeValue(element, attribute as CFString, value)
-        return result == .success
+        mayHaveActed(AXUIElementSetAttributeValue(element, attribute as CFString, value))
     }
 
     /// Get the children of an AX element.
@@ -48,13 +54,10 @@ enum AXHelpers {
     }
 
     /// Perform a named action on an AX element (e.g. kAXPressAction).
-    /// False only when Logic refused it. A press that opens a dialog or menu does not answer
-    /// before the timeout (kAXErrorCannotComplete) although Logic acted on it, so callers read
-    /// the result back rather than press again.
+    /// False only when Logic refused it; see `mayHaveActed`.
     @discardableResult
     static func performAction(_ element: AXUIElement, _ action: String) -> Bool {
-        let result = AXUIElementPerformAction(element, action as CFString)
-        return result == .success || result == .cannotComplete
+        mayHaveActed(AXUIElementPerformAction(element, action as CFString))
     }
 
     /// Get the role string of an element (e.g. "AXButton", "AXSlider").

@@ -170,8 +170,8 @@ enum AXValueExtractors {
             }
         }
         // Logic Pro 13's compact display may expose only bar and beat.
-        if let bar, let beat {
-            state.position = "\(bar).\(beat).\(division ?? 1).\(tick ?? 1)"
+        if let position = Playhead.text(bar: bar, beat: beat, division: division, tick: tick) {
+            state.position = position
             resolvedPosition = true
         }
 
@@ -209,10 +209,20 @@ enum AXValueExtractors {
     /// Whether a row is part of the selection. AXSelected covers multi-track
     /// selection; headers without it only mark the focused track with "Has Focus".
     static func isRowSelected(_ header: AXUIElement) -> Bool {
-        extractSelectedState(header) ?? extractHasFocus(from: header) ?? false
+        rowSelection(header) ?? false
+    }
+
+    /// Nil when Logic did not say whether the row is selected.
+    static func rowSelection(_ header: AXUIElement) -> Bool? {
+        extractSelectedState(header) ?? extractHasFocus(from: header)
     }
 
     static func extractTrackName(from header: AXUIElement) -> String {
+        readableTrackName(from: header) ?? "Untitled"
+    }
+
+    /// Nil when Logic did not give the track's name.
+    static func readableTrackName(from header: AXUIElement) -> String? {
         if let field = AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 3) {
             if let description = AXHelpers.getDescription(field), !description.isEmpty {
                 return description
@@ -232,7 +242,7 @@ enum AXValueExtractors {
            start < end {
             return String(description[description.index(after: start)..<end])
         }
-        return AXHelpers.getTitle(header) ?? "Untitled"
+        return AXHelpers.getTitle(header)
     }
 
     private static func extractToggleState(from header: AXUIElement, label: AXLabel) -> Bool? {
@@ -279,6 +289,18 @@ enum AXValueExtractors {
     /// A track stack's main track carries the stack's disclosure arrow.
     static func isStackHeader(_ header: AXUIElement) -> Bool {
         stackArrow(header) != nil
+    }
+
+    /// Whether a row is a track stack, or nil when its controls could not all be read.
+    static func stackState(_ header: AXUIElement) -> Bool? {
+        let children: Reading<[AXUIElement]> = AXHelpers.read(header, kAXChildrenAttribute)
+        guard case .value(let controls) = children else { return nil }
+        for control in controls {
+            let role: Reading<String> = AXHelpers.read(control, kAXRoleAttribute)
+            guard case .value(let role) = role else { return nil }
+            if role == kAXDisclosureTriangleRole { return true }
+        }
+        return false
     }
 
     /// Logic labels each track header "Track 19 “Reverb”".

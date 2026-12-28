@@ -97,8 +97,8 @@ struct SystemDispatcher {
                   create_audio      -> {} — New audio track
                   create_instrument -> {} — New software instrument track
                   create_drummer    -> {} — New Drummer track
-                  delete            -> { index: Int }
-                  duplicate         -> { index: Int }
+                  delete            -> { index: Int } — Not track stacks
+                  duplicate         -> { index: Int } — Not track stacks
                   rename            -> { index: Int, name: String }
                   mute              -> { index: Int, enabled: Bool }
                   solo              -> { index: Int, enabled: Bool }
@@ -201,7 +201,7 @@ struct SystemDispatcher {
                   close             -> {} — Close project
                   bounce            -> {} — Open bounce dialog
                   bounce            -> { directory, filename, file_type?, bit_depth?, sample_rate?, overwrite?, timeout_seconds? }
-                                       — Bounce to one PCM file and wait for it; returns { path, bytes }
+                                       — Bounce to one PCM file and wait for it; returns { path, bytes, duration_seconds, sample_rate, bit_depth }
                   launch            -> {} — Launch Logic Pro
                   quit              -> {} — Quit Logic Pro
 

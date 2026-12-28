@@ -92,9 +92,9 @@ struct TransportDispatcher {
                 )
                 return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
             }
-            let time = params["time"]?.stringValue
-                ?? params["position"]?.stringValue
-                ?? "1.1.1.1"
+            guard let time = params["time"]?.stringValue ?? params["position"]?.stringValue else {
+                return CallTool.Result(content: [.text("goto_position requires bar or time")], isError: true)
+            }
             guard Self.isSafePosition(time) else {
                 return CallTool.Result(
                     content: [.text("time/position must use digits separated by ':' or '.'")],

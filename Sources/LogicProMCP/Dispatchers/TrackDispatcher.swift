@@ -48,19 +48,24 @@ struct TrackDispatcher {
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "delete", "duplicate":
-            var target: [String: String] = [:]
-            if params["index"] != nil {
-                switch InputValidation.int(params, keys: ["index"], range: 0...999_999, label: "index") {
-                case .failure(let message): return error(message)
-                case .success(let index): target["index"] = String(index)
-                }
+            switch trackIndex(params) {
+            case .failure(let message): return error(message)
+            case .success(let index):
+                let result = await router.route(operation: "track." + command, params: ["index": String(index)])
+                return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
             }
-            let result = await router.route(operation: "track." + command, params: target)
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "rename":
-            let index = params["index"]?.intValue ?? 0
-            let name = params["name"]?.stringValue ?? ""
+            let index: Int
+            let name: String
+            switch trackIndex(params) {
+            case .success(let value): index = value
+            case .failure(let message): return error(message)
+            }
+            switch InputValidation.string(params, keys: ["name"], maxLength: 255, label: "name") {
+            case .success(let value): name = value
+            case .failure(let message): return error(message)
+            }
             let oldName = await cache.getTrack(at: index)?.name
             let result = await router.route(
                 operation: "track.rename",
@@ -73,22 +78,10 @@ struct TrackDispatcher {
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "mute":
-            let index = params["index"]?.intValue ?? 0
-            let enabled = params["enabled"]?.boolValue ?? true
-            let result = await router.route(
-                operation: "track.set_mute",
-                params: ["index": String(index), "muted": String(enabled)]
-            )
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+            return await setToggle("track.set_mute", key: "muted", params: params, router: router)
 
         case "solo":
-            let index = params["index"]?.intValue ?? 0
-            let enabled = params["enabled"]?.boolValue ?? true
-            let result = await router.route(
-                operation: "track.set_solo",
-                params: ["index": String(index), "soloed": String(enabled)]
-            )
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+            return await setToggle("track.set_solo", key: "soloed", params: params, router: router)
 
         case "input_monitoring":
             guard let index = params["index"]?.intValue, index >= 0,
@@ -99,13 +92,7 @@ struct TrackDispatcher {
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "arm":
-            let index = params["index"]?.intValue ?? 0
-            let enabled = params["enabled"]?.boolValue ?? true
-            let result = await router.route(
-                operation: "track.set_arm",
-                params: ["index": String(index), "armed": String(enabled)]
-            )
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+            return await setToggle("track.set_arm", key: "armed", params: params, router: router)
 
         case "set_color":
             let color: Int
@@ -186,6 +173,27 @@ struct TrackDispatcher {
                 isError: true
             )
         }
+    }
+
+    private static func trackIndex(_ params: [String: Value]) -> Validation<Int> {
+        InputValidation.int(params, keys: ["index"], range: 0...999_999, label: "index")
+    }
+
+    /// Mute, solo or arm one track. `enabled` defaults to true, but a value that isn't a
+    /// boolean is refused, because reading "false" as true would do the opposite.
+    private static func setToggle(
+        _ operation: String, key: String, params: [String: Value], router: ChannelRouter
+    ) async -> CallTool.Result {
+        let index: Int
+        switch trackIndex(params) {
+        case .success(let value): index = value
+        case .failure(let message): return error(message)
+        }
+        guard let enabled = params["enabled"].map(\.boolValue) ?? true else {
+            return error("enabled must be true or false")
+        }
+        let result = await router.route(operation: operation, params: ["index": String(index), key: String(enabled)])
+        return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
     }
 
     /// Logic's track color palette: 4 rows of 24, numbered 1-96 left to right,

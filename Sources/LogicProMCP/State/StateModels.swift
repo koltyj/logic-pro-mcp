@@ -8,8 +8,9 @@ struct TransportState: Sendable, Codable {
     var isCycleEnabled: Bool = false
     var isMetronomeEnabled: Bool = false
     var tempo: Double = 120.0
-    var position: String = "1.1.1.1"  // Bar.Beat.Division.Tick
-    var timePosition: String = "00:00:00.000"
+    /// Bar.Beat, then .Division and .Tick when Logic shows them. Nil when it shows no position.
+    var position: String?
+    var timePosition: String?
     var sampleRate: Int = 44100
     var lastUpdated: Date = .distantPast
 }
@@ -64,7 +65,8 @@ struct ChannelStripState: Sendable, Codable {
     var input: String?
     var output: String?
     var eqEnabled: Bool = false
-    var plugins: [PluginSlotState] = []
+    /// Nil when Logic hides the inserts or one of them could not be read.
+    var plugins: [PluginSlotState]?
 }
 
 /// A send on a channel strip.
