@@ -151,18 +151,17 @@ actor CGEventChannel: Channel {
             return .error("Could not bring Logic Pro to the front; it would discard the keystroke")
         }
 
-        let playControl = operation == "transport.stop" ? AXLogicProElements.findTransportButton(named: "Play") : nil
-        if playControl.flatMap(AXValueExtractors.extractCheckboxState) == false {
-            return .success("Playback already stopped")
-        }
+        let stopWindow = operation == "transport.stop" ? AXLogicProElements.mainWindow() : nil
+        let wasActive = stopWindow.flatMap(AXLogicProElements.transportIsActive)
+        if wasActive == false { return .success("Playback already stopped") }
         guard !Task.isCancelled, ProcessUtils.isLogicProFrontmost else {
             return .error("Logic lost focus before the keyboard shortcut could be sent")
         }
         let sent = postKeyEvent(keyCode: shortcut.keyCode, flags: shortcut.flags, pid: pid)
         if sent {
-            if let playControl {
+            if let stopWindow, wasActive == true {
                 let stopped = await AXHelpers.poll(seconds: 2) {
-                    AXValueExtractors.extractCheckboxState(playControl) == false ? true : nil
+                    AXLogicProElements.transportIsActive(in: stopWindow) == false ? true : nil
                 }
                 return stopped == true ? .success("Playback stopped")
                     : .terminal("Stop sent, but Logic has not confirmed playback stopped")

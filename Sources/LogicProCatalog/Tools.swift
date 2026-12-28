@@ -143,9 +143,12 @@ public enum LogicProTools {
         inputSchema: schema(
             commands: ["set_volume", "set_pan", "set_master_volume", "list_plugins", "bypass_plugin"],
             params: """
-                list_plugins: {track}. bypass_plugin: {track, slot, bypassed}. Slots count visible loaded inserts from zero. \
-                set_volume: {track, value: 0.0-1.0}. set_pan: {track, value: -1.0 left to 1.0 right}. \
-                set_master_volume: {value: 0.0-1.0}.
+                set_volume: {track, db: -144 to 6} (Logic's dB readout) or {track, value: 0.0-1.0 of \
+                the fader's travel; 0.74 is 0 dB}. set_pan: {track, value: -1.0 left to 1.0 right}. \
+                set_master_volume: {db} or {value}. Needs Logic's Mixer open (press X). Each write is \
+                read back from Logic; the result says the level Logic shows. \
+                list_plugins: {track}. bypass_plugin: {track, slot, bypassed}. Slots count visible \
+                loaded inserts from zero.
                 """
         ),
         annotations: .init(destructiveHint: false, openWorldHint: false)

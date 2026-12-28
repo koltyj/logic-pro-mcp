@@ -4,7 +4,7 @@ import XCTest
 
 final class MixerDispatcherTests: XCTestCase {
     func testVolumeUsesTheAdvertisedParameterContract() async {
-        let channel = CapturingMixerChannel(id: .osc)
+        let channel = CapturingMixerChannel(id: .accessibility)
         let router = ChannelRouter()
         await router.register(channel)
 
@@ -22,7 +22,7 @@ final class MixerDispatcherTests: XCTestCase {
     }
 
     func testPanUsesTheAdvertisedParameterContract() async {
-        let channel = CapturingMixerChannel(id: .osc)
+        let channel = CapturingMixerChannel(id: .accessibility)
         let router = ChannelRouter()
         await router.register(channel)
 
@@ -55,29 +55,6 @@ final class MixerDispatcherTests: XCTestCase {
         let call = await channel.lastCall
         XCTAssertEqual(call?.operation, "mixer.set_master_volume")
         XCTAssertEqual(call?.params, ["value": "0.6"])
-    }
-
-    func testMasterStripCandidatesPreferMasterThenStereoOut() {
-        XCTAssertEqual(
-            AXLogicProElements.masterStripCandidateIndices(
-                descriptions: ["Audio 1", "Stereo Out", "Master"]
-            ),
-            [2, 1]
-        )
-        XCTAssertEqual(
-            AXLogicProElements.masterStripCandidateIndices(descriptions: ["Audio 1", "Stereo Out"]),
-            [1]
-        )
-        XCTAssertEqual(
-            AXLogicProElements.masterStripCandidateIndices(descriptions: ["Audio 1", "Aux 1"]),
-            []
-        )
-        XCTAssertEqual(
-            AXLogicProElements.masterStripCandidateIndices(
-                descriptions: ["Master Bus", " stereo out\n", "MASTER"]
-            ),
-            [2, 1]
-        )
     }
 
     func testMalformedMixerValuesAreRejectedBeforeRouting() async {

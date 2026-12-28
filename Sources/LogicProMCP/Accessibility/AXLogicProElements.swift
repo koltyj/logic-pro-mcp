@@ -55,38 +55,53 @@ enum AXLogicProElements {
         return url.standardizedFileURL.resolvingSymlinksInPath()
     }
 
+    static func isMainWindow(_ window: AXUIElement) -> Bool {
+        guard let current = mainWindow() else { return false }
+        return CFEqual(current, window)
+    }
+
     // MARK: - Transport
 
-    /// Find the transport bar area (toolbar/group containing play, stop, record, etc.)
+    /// Where transport controls can live. Logic 13's main window has both a "Control Bar"
+    /// group, which holds the view toggles, and an AXToolbar, which holds Play, Stop and
+    /// Record. Logic 12 has only the group.
+    static func transportContainers(in window: AXUIElement? = mainWindow()) -> [AXUIElement] {
+        guard let window else { return [] }
+        let containers = [
+            AXHelpers.findChild(of: window, role: kAXGroupRole, description: AXLabels.controlBar),
+            AXHelpers.findChild(of: window, role: kAXToolbarRole),
+        ].compactMap { $0 }
+        if !containers.isEmpty { return containers }
+        let legacy = AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport")
+        return legacy.map { [$0] } ?? []
+    }
+
+    /// The container that holds Play, or the first one when Play is hidden.
     static func getTransportBar() -> AXUIElement? {
-        guard let window = mainWindow() else { return nil }
-        var candidates: [AXUIElement] = []
-        if let bar = AXHelpers.findChild(of: window, role: kAXGroupRole, description: AXLabels.controlBar) {
-            candidates.append(bar)
-        }
-        // Legacy fallback: Logic Pro's transport is typically an AXToolbar near the top.
-        if let toolbar = AXHelpers.findChild(of: window, role: kAXToolbarRole) {
-            candidates.append(toolbar)
-        }
-        // Legacy fallback: a group with the old identifier.
-        if let legacy = AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Transport") {
-            candidates.append(legacy)
-        }
-        for candidate in candidates where findPlayControl(in: candidate, maxDepth: transportSearchDepth) != nil {
-            return candidate
-        }
-        // Logic Pro 13: locate the Play control anywhere in the window and climb to the
-        // nearest ancestor that also holds the Tempo slider.
-        if let play = findPlayControl(in: window, maxDepth: 12) {
-            var node = play
-            for _ in 0..<10 {
-                guard let parent: AXUIElement = AXHelpers.getAttribute(node, kAXParentAttribute),
-                      !CFEqual(parent, window) else { break }
-                if containsTempoSlider(parent) { return parent }
-                node = parent
+        let containers = transportContainers()
+        let isPlay = isControl(AXLabels.play, role: kAXCheckBoxRole)
+        return containers.first {
+            AXHelpers.findDescendant(of: $0, maxDepth: transportSearchDepth, where: isPlay) != nil
+        } ?? containers.first
+    }
+
+    private static func searchTransport(
+        in window: AXUIElement?, where matches: (AXUIElement) -> Bool
+    ) -> AXUIElement? {
+        for container in transportContainers(in: window) {
+            if let hit = AXHelpers.findDescendant(of: container, maxDepth: transportSearchDepth, where: matches) {
+                return hit
             }
         }
-        return candidates.first
+        return nil
+    }
+
+    private static func isControl(_ label: AXLabel, role: String) -> (AXUIElement) -> Bool {
+        { element in
+            guard AXHelpers.getRole(element) == role else { return false }
+            return label.matches(AXHelpers.getDescription(element)) || label.matches(AXHelpers.getTitle(element))
+                || (label == AXLabels.play && AXHelpers.getIdentifier(element) == "controlBar/playButton")
+        }
     }
 
     /// Search depth inside the transport bar; generous so nested control-bar layouts still resolve.
@@ -97,54 +112,45 @@ enum AXLogicProElements {
         AXHelpers.getDescription(element) ?? AXHelpers.getTitle(element) ?? ""
     }
 
-    private static func findPlayControl(in root: AXUIElement, maxDepth: Int) -> AXUIElement? {
-        let checkboxes = AXHelpers.findAllDescendants(of: root, role: kAXCheckBoxRole, maxDepth: maxDepth)
-        return checkboxes.first { AXHelpers.getIdentifier($0) == "controlBar/playButton" || AXLabels.play.matches(label(of: $0)) }
+    /// The Control Bar's tempo slider in `window`, only while that window is Logic's main
+    /// window, so a tempo change stops when the user switches projects.
+    static func findTempoSlider(in window: AXUIElement) -> AXUIElement? {
+        guard isMainWindow(window) else { return nil }
+        return searchTransport(in: window) {
+            AXHelpers.getRole($0) == kAXSliderRole && AXLabels.tempo.matches(label(of: $0))
+        }
     }
 
-    private static func containsTempoSlider(_ element: AXUIElement) -> Bool {
-        AXHelpers.findAllDescendants(of: element, role: kAXSliderRole, maxDepth: transportSearchDepth)
-            .contains { AXLabels.tempo.matches(label(of: $0)) }
+    /// Logic 13's Stop button. It is described "Stop" only while playing or
+    /// recording; when stopped Logic relabels it ("Go to Beginning", "Go to Left
+    /// Locator"), so a missing Stop button means there is nothing to stop.
+    static func findStopButton(in window: AXUIElement) -> AXUIElement? {
+        searchTransport(in: window) {
+            AXHelpers.getRole($0) == kAXButtonRole && AXLabels.stop.isPrefix(of: label(of: $0))
+        }
+    }
+
+    /// Whether a transport toggle (Play, Record, Cycle) is on, from its AXValue. Nil if unreadable.
+    static func transportToggleIsOn(_ name: String, in window: AXUIElement) -> Bool? {
+        guard let toggle = findTransportButton(named: name, in: window) else { return nil }
+        return AXValueExtractors.toggleState(AXHelpers.getValue(toggle))
+    }
+
+    /// Whether Logic is playing or recording. Nil unless its buttons settle it.
+    static func transportIsActive(in window: AXUIElement) -> Bool? {
+        TransportSwitch.active(
+            play: transportToggleIsOn("Play", in: window), record: transportToggleIsOn("Record", in: window)
+        )
     }
 
     /// Find a specific transport control by its title or description.
     /// `name` is the English control name ("Cycle", "Metronome", ...); every
     /// known localized spelling is accepted.
-    static func findTransportButton(named name: String) -> AXUIElement? {
-        findTransportButton(label: AXLabels.label(forEnglishName: name))
-    }
-
-    static func findTransportButton(label: AXLabel) -> AXUIElement? {
-        guard let transport = getTransportBar() else { return nil }
-        if let checkbox = AXHelpers.findDescendant(
-            of: transport, role: kAXCheckBoxRole, description: label, maxDepth: transportSearchDepth
-        ) {
-            return checkbox
-        }
-        if let checkbox = AXHelpers.findDescendant(
-            of: transport, role: kAXCheckBoxRole, title: label, maxDepth: transportSearchDepth
-        ) {
-            return checkbox
-        }
-        // Legacy fallback: AXButton.
-        if let button = AXHelpers.findDescendant(of: transport, role: kAXButtonRole, title: label, maxDepth: transportSearchDepth) {
-            return button
-        }
-        return AXHelpers.findDescendant(
-            of: transport, role: kAXButtonRole, description: label, maxDepth: transportSearchDepth
-        )
-    }
-
-    /// The Control Bar's tempo control.
-    ///
-    /// Logic Pro exposes it as an AXSlider described "Tempo". There is no
-    /// editable text field for the tempo anywhere in the AX tree, so a
-    /// text-field lookup finds nothing and set_tempo can only go through
-    /// this element.
-    static func getTempoSlider() -> AXUIElement? {
-        guard let transport = getTransportBar() else { return nil }
-        return AXHelpers.findAllDescendants(of: transport, role: kAXSliderRole, maxDepth: transportSearchDepth)
-            .first { AXLabels.tempo.matches(label(of: $0)) }
+    static func findTransportButton(named name: String, in window: AXUIElement? = mainWindow()) -> AXUIElement? {
+        let label = AXLabels.label(forEnglishName: name)
+        // Older Logic versions use plain buttons.
+        return searchTransport(in: window, where: isControl(label, role: kAXCheckBoxRole))
+            ?? searchTransport(in: window, where: isControl(label, role: kAXButtonRole))
     }
 
     enum DialogScan {
@@ -166,7 +172,8 @@ enum AXLogicProElements {
                 (AXHelpers.getAttribute(window, kAXModalAttribute) as Bool?) == true { return .open(window) }
             if let sheet = AXHelpers.findChild(of: window, role: kAXSheetRole) { return .open(sheet) }
             if subrole == kAXFloatingWindowSubrole, AXHelpers.getChildren(window).contains(where: {
-                AXHelpers.getRole($0) == kAXButtonRole && [AXLabels.ok.description, "Cancel"].contains(AXHelpers.getTitle($0))
+                AXHelpers.getRole($0) == kAXButtonRole
+                    && (AXLabels.ok.matches(AXHelpers.getTitle($0)) || AXHelpers.getTitle($0) == "Cancel")
             }) { return .open(window) }
         }
         return .clear
@@ -180,11 +187,11 @@ enum AXLogicProElements {
         return "\(text) [buttons: \(buttons)]"
     }
 
-    static func dialogBlocker() -> String? {
+    static func dialogBlocker() -> ChannelRouter.UIBlock? {
         switch dialogScan() {
         case .clear: return nil
-        case .unreadable: return "Cannot inspect Logic's windows. Check Accessibility permission and retry."
-        case .open(let dialog): return "Blocked by Logic dialog: \(describeDialog(dialog)). Use dialog_respond with its button title."
+        case .unreadable: return .unreadable("Cannot inspect Logic's windows. Check Accessibility permission and retry.")
+        case .open(let dialog): return .dialog("Blocked by Logic dialog: \(describeDialog(dialog)). Use dialog_respond with its button title.")
         }
     }
 
@@ -197,8 +204,8 @@ enum AXLogicProElements {
     // MARK: - Tracks
 
     /// Find the track header area containing individual track rows.
-    static func getTrackHeaders() -> AXUIElement? {
-        guard let window = mainWindow() else { return nil }
+    static func getTrackHeaders(in window: AXUIElement? = mainWindow()) -> AXUIElement? {
+        guard let window else { return nil }
         if let area = AXHelpers.findDescendant(
             of: window, role: kAXGroupRole, description: AXLabels.tracksHeader
         ) {
@@ -232,8 +239,8 @@ enum AXLogicProElements {
     // MARK: - Mixer
 
     /// Find the mixer area.
-    static func getMixerArea() -> AXUIElement? {
-        guard let window = mainWindow() else { return nil }
+    static func getMixerArea(in window: AXUIElement? = mainWindow()) -> AXUIElement? {
+        guard let window else { return nil }
         // Logic Pro leaves AXIdentifier empty on these containers, so the mixer
         // has to be matched on AXDescription instead.
         //
@@ -265,17 +272,9 @@ enum AXLogicProElements {
         static let eq = AXLabels.eq
     }
 
-    /// The channel strips, in mixer order.
-    static func mixerStrips() -> [AXUIElement] {
-        guard let mixer = getMixerArea() else { return [] }
-        return AXHelpers.getChildren(mixer)
-    }
-
-    /// One channel strip by its position in the mixer.
-    static func mixerStrip(at index: Int) -> AXUIElement? {
-        let strips = mixerStrips()
-        guard strips.indices.contains(index) else { return nil }
-        return strips[index]
+    static func stripName(_ strip: AXUIElement) -> String? {
+        AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
+            .flatMap { AXHelpers.getValue($0) as? String }
     }
 
     /// Find a control inside a channel strip by its AXDescription.
@@ -287,41 +286,6 @@ enum AXLogicProElements {
         description: AXLabel
     ) -> AXUIElement? {
         AXHelpers.findDescendant(of: strip, role: role, description: description, maxDepth: 4)
-    }
-
-    /// Find a volume fader for a specific strip index within the mixer.
-    static func findFader(trackIndex: Int) -> AXUIElement? {
-        guard let strip = mixerStrip(at: trackIndex) else { return nil }
-        return stripControl(strip, role: kAXSliderRole, description: StripControl.volume)
-    }
-
-    /// Find the pan control for a strip in the mixer. Nil on strips that have none.
-    static func findPanKnob(trackIndex: Int) -> AXUIElement? {
-        guard let strip = mixerStrip(at: trackIndex) else { return nil }
-        return stripControl(strip, role: kAXSliderRole, description: StripControl.pan)
-    }
-
-    /// Find the master strip's volume fader. Logic Pro normally labels it
-    /// "Master"; "Stereo Out" is the output-strip fallback used by layouts
-    /// that do not expose a separate master strip.
-    static func findMasterFader() -> AXUIElement? {
-        let strips = mixerStrips()
-        let descriptions = strips.map { AXHelpers.getDescription($0) }
-        for index in masterStripCandidateIndices(descriptions: descriptions) {
-            if let fader = stripControl(
-                strips[index], role: kAXSliderRole, description: StripControl.volume
-            ) {
-                return fader
-            }
-        }
-        return nil
-    }
-
-    static func masterStripCandidateIndices(descriptions: [String?]) -> [Int] {
-        func indices(matching label: AXLabel) -> [Int] {
-            descriptions.indices.filter { label.matches(descriptions[$0]) }
-        }
-        return indices(matching: AXLabels.masterStrip) + indices(matching: AXLabels.stereoOutStrip)
     }
 
     // MARK: - Plugin slots
@@ -408,17 +372,6 @@ enum AXLogicProElements {
             if !found { return nil }
         }
         return current
-    }
-
-    // MARK: - Arrangement
-
-    /// Find the main arrangement area (the timeline/tracks view).
-    static func getArrangementArea() -> AXUIElement? {
-        guard let window = mainWindow() else { return nil }
-        if let area = AXHelpers.findDescendant(of: window, role: kAXGroupRole, identifier: "Arrangement") {
-            return area
-        }
-        return AXHelpers.findDescendant(of: window, role: kAXScrollAreaRole, identifier: "Arrangement")
     }
 
     // MARK: - Track Controls

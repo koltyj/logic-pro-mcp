@@ -3,41 +3,25 @@ import Foundation
 /// Result of a channel operation.
 enum ChannelResult: Sendable {
     case success(String)
+    /// Sent, but Logic cannot confirm the outcome.
     case unverified(String)
+    /// The channel could not try, or Logic refused before anything changed. The router tries the next channel.
     case error(String)
-
-    /// The channel's answer is final: the router must not try another channel.
-    ///
-    /// Two situations produce it, and they share the property that matters —
-    /// the channel knows the state of the thing it was asked to change, so a
-    /// weaker channel can only obscure that:
-    ///
-    /// - A deliberate refusal, e.g. `set_tempo` declining a second request
-    ///   while the first is still converging.
-    /// - A measured failure: the tempo slider was nudged and read back, and it
-    ///   did not reach the target.
-    ///
-    /// Both were observed live going out as `.error`, which the router reads as
-    /// "this channel could not try" and answers by falling through to OSC. OSC
-    /// cannot read the tempo back, so it replied "Set tempo to 300.0 BPM (sent
-    /// via OSC)" for a slider that never moved off 200. Routing around a known
-    /// answer is how a false success gets made.
+    /// A final failure: the channel acted, or measured the answer. The router stops, because a
+    /// second channel could undo the change or report a success it cannot read back.
     case terminal(String)
 
     /// True when the channel accepted the operation, even if Logic cannot confirm the outcome.
     var isSuccess: Bool {
         switch self {
-        case .success, .unverified: return true
-        case .error, .terminal: return false
+        case .success, .unverified: true
+        case .error, .terminal: false
         }
     }
 
     var message: String {
         switch self {
-        case .success(let msg): return msg
-        case .unverified(let msg): return msg
-        case .error(let msg): return msg
-        case .terminal(let msg): return msg
+        case .success(let msg), .unverified(let msg), .error(let msg), .terminal(let msg): msg
         }
     }
 }
@@ -64,6 +48,14 @@ enum ChannelID: String, Sendable, CaseIterable {
     case cgEvent = "CGEvent"
     case appleScript = "AppleScript"
     case osc = "OSC"
+
+    /// Whether the channel acts on Logic's windows, menus or keyboard focus, which an open dialog blocks.
+    var usesLogicUI: Bool {
+        switch self {
+        case .accessibility, .cgEvent, .appleScript: true
+        case .coreMIDI, .osc: false
+        }
+    }
 }
 
 /// Protocol that all communication channels conform to.

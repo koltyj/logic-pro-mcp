@@ -30,6 +30,15 @@ enum AXValueExtractors {
         return AXHelpers.getTitle(element)
     }
 
+    static func toggleState(_ value: Any?) -> Bool? {
+        switch value {
+        case let number as NSNumber where number == 0 || number == 1: number.boolValue
+        case let text as String where ["0", "false"].contains(text.lowercased()): false
+        case let text as String where ["1", "true"].contains(text.lowercased()): true
+        default: nil
+        }
+    }
+
     /// Extract a boolean state from a button or checkbox element.
     /// For toggle buttons (mute, solo, arm, cycle, metronome), the value
     /// indicates pressed/active state.
@@ -48,21 +57,7 @@ enum AXValueExtractors {
 
     /// Extract checkbox state (a variant of button state, but checks kAXValueAttribute specifically).
     static func extractCheckboxState(_ element: AXUIElement) -> Bool? {
-        guard let value: AnyObject = AXHelpers.getAttribute(element, kAXValueAttribute) else {
-            return nil
-        }
-        if let number = value as? NSNumber {
-            guard number == 0 || number == 1 else { return nil }
-            return number.boolValue
-        }
-        if let string = value as? String {
-            switch string.lowercased() {
-            case "1", "true": return true
-            case "0", "false": return false
-            default: return nil
-            }
-        }
-        return nil
+        toggleState(AXHelpers.getValue(element))
     }
 
     /// Extract the selected state of an element.
@@ -74,22 +69,6 @@ enum AXValueExtractors {
             return number.boolValue
         }
         return nil
-    }
-
-    /// Extract slider range (min/max) for interpreting fader values.
-    struct SliderRange {
-        let min: Double
-        let max: Double
-    }
-
-    static func extractSliderRange(_ element: AXUIElement) -> SliderRange? {
-        guard let minVal: AnyObject = AXHelpers.getAttribute(element, kAXMinValueAttribute),
-              let maxVal: AnyObject = AXHelpers.getAttribute(element, kAXMaxValueAttribute),
-              let min = (minVal as? NSNumber)?.doubleValue,
-              let max = (maxVal as? NSNumber)?.doubleValue else {
-            return nil
-        }
-        return SliderRange(min: min, max: max)
     }
 
     /// Read a track header and extract its basic state.
@@ -233,7 +212,7 @@ enum AXValueExtractors {
         extractSelectedState(header) ?? extractHasFocus(from: header) ?? false
     }
 
-    private static func extractTrackName(from header: AXUIElement) -> String {
+    static func extractTrackName(from header: AXUIElement) -> String {
         if let field = AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 3) {
             if let description = AXHelpers.getDescription(field), !description.isEmpty {
                 return description

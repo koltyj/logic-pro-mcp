@@ -63,10 +63,9 @@ final class AXLabelsTests: XCTestCase {
         XCTAssertEqual(label.variants, ["Mute", "靜音", "Stumm"])
     }
 
-    func testMasterStripMatchingIsLabelBased() {
-        let indices = AXLogicProElements.masterStripCandidateIndices(
-            descriptions: ["Audio 1", "Stereo Out", nil, " master "]
-        )
-        XCTAssertEqual(indices, [3, 1])
+    func testUndoIsNotMistakenForTheUndoHistorySubmenu() {
+        XCTAssertTrue(AXLabels.undo.isMenuCommand("Undo Rename Track"))
+        XCTAssertFalse(AXLabels.undo.isMenuCommand("Undo History"))
+        XCTAssertFalse(AXLabels.undo.isMenuCommand("Redo Rename Track"))
     }
 }

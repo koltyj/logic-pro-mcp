@@ -27,22 +27,6 @@ actor OSCChannel: Channel {
         switch operation {
         // MARK: - Mixer
 
-        case "mixer.set_volume":
-            guard let track = params["track"].flatMap(Int.init),
-                  let volume = params["value"].flatMap(Float.init) else {
-                return .error("set_volume requires 'track' (int) and 'value' (float 0.0-1.0)")
-            }
-            let msg = OSCMessage(address: "/track/\(track)/volume", arguments: [.float(volume)])
-            return await send(msg, description: "Set track \(track) volume to \(volume)")
-
-        case "mixer.set_pan":
-            guard let track = params["track"].flatMap(Int.init),
-                  let pan = params["value"].flatMap(Float.init) else {
-                return .error("set_pan requires 'track' (int) and 'value' (float -1.0 to 1.0)")
-            }
-            let msg = OSCMessage(address: "/track/\(track)/pan", arguments: [.float(pan)])
-            return await send(msg, description: "Set track \(track) pan to \(pan)")
-
         case "mixer.set_mute":
             guard let track = params["track"].flatMap(Int.init) else {
                 return .error("set_mute requires 'track' (int)")
@@ -69,13 +53,6 @@ actor OSCChannel: Channel {
             return await send(msg, description: "Set track \(track) send \(sendIndex) level to \(level)")
 
         // MARK: - Transport
-
-        case "transport.set_tempo":
-            guard let tempo = Self.parseTempo(params) else {
-                return .error("set_tempo requires '\(ChannelParam.tempo)' (float)")
-            }
-            let msg = OSCMessage(address: "/tempo", arguments: [.float(tempo)])
-            return await send(msg, description: "Set tempo to \(tempo) BPM")
 
         case "transport.play":
             let msg = OSCMessage(address: "/play", arguments: [.int(1)])
@@ -137,30 +114,11 @@ actor OSCChannel: Channel {
 
     // MARK: - Private
 
-    /// The tempo for an OSC `/tempo` message, or nil if the request has none.
-    ///
-    /// Reads the key through `ChannelParam` so this channel and the
-    /// Accessibility channel cannot drift apart again. Not private: the
-    /// contract test calls this, so a revert to `params["tempo"]` here fails
-    /// the test instead of silently disabling the fallback.
-    static func parseTempo(_ params: [String: String]) -> Float? {
-        guard let value = ChannelParam.parseTempo(params) else { return nil }
-        let tempo = Float(value)
-        // Double values beyond Float's range become infinity, which OSC would
-        // happily encode and send.
-        guard tempo.isFinite else { return nil }
-        return tempo
-    }
-
     /// Send one OSC message.
     ///
     /// OSC here is UDP, and Logic Pro only listens at all once the user has
-    /// added a Logic Control surface pointing at this port. A datagram sent
-    /// into a port nobody is bound to still "succeeds" — the send call cannot
-    /// tell the two cases apart — so this reports .unverified, the same way
-    /// CGEventChannel and CoreMIDIChannel already report their own writes.
-    /// Reporting .success here is what let set_tempo answer "Set tempo to
-    /// 140.0 BPM" while Logic Pro stayed at 120.
+    /// added a control surface pointing at this port. A datagram sent into a
+    /// port nobody is bound to still "succeeds", so this reports .unverified.
     private func send(_ message: OSCMessage, description: String) async -> ChannelResult {
         do {
             try await client.send(message: message)

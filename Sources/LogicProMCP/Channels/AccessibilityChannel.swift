@@ -9,14 +9,6 @@ import Foundation
 actor AccessibilityChannel: Channel {
     let id: ChannelID = .accessibility
 
-    /// Set while a tempo change is converging.
-    ///
-    /// This is an actor, but every nudge suspends, and a second set_tempo
-    /// arriving in one of those gaps would interleave with the first: each
-    /// would read the other's nudges as its own progress, and neither would
-    /// land where it was asked to. Only one at a time.
-    private var tempoChangeInFlight = false
-
     func start() async throws {
         AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 1)
         // Verify AX trust. If not trusted, the process needs to be added to
@@ -68,9 +60,12 @@ actor AccessibilityChannel: Channel {
 
         // MARK: - Transport mutations
         case "transport.toggle_cycle":
-            return await transportButton("Cycle")
+            return setTransport("Cycle", what: "Cycle", to: nil)
         case "transport.toggle_metronome":
-            return await transportButton(AXLogicProElements.findTransportButton(named: "Metronome Click") == nil ? "Metronome" : "Metronome Click")
+            let click = AXLogicProElements.findTransportButton(named: "Metronome Click") != nil
+            return setTransport(click ? "Metronome Click" : "Metronome", what: "Metronome", to: nil)
+        case "transport.toggle_count_in":
+            return setTransport("Count In", what: "Count In", to: nil)
         case "transport.goto_position":
             guard let position = params["position"] else { return .error("Specify a position") }
             let values = position.split(separator: ".").compactMap { Int($0) }
@@ -98,7 +93,21 @@ actor AccessibilityChannel: Channel {
             return .success("Playhead at \(position)")
 
         case "transport.set_tempo":
-            return await setTempo(params: params)
+            return setTempo(params: params)
+        case "transport.play":
+            return setTransport("Play", what: "Playback", to: true)
+        case "transport.record":
+            return setTransport("Record", what: "Recording", to: true)
+        case "transport.stop":
+            return setTransport("Stop", what: "Playback", to: false)
+
+        // MARK: - Views
+        case "view.toggle_mixer":
+            return setTransport("Mixer", what: "Mixer", to: nil)
+        case "view.toggle_inspector":
+            return setTransport("Inspector", what: "Inspector", to: nil)
+        case "view.toggle_library":
+            return setTransport("Library", what: "Library", to: nil)
 
         // MARK: - Track reads
         case "track.get_tracks":
@@ -107,18 +116,6 @@ actor AccessibilityChannel: Channel {
             return getSelectedTrack()
 
         // MARK: - Track mutations
-        case "transport.play":
-            return await transportButton("Play", desired: true)
-        case "transport.record":
-            return await transportButton("Record", desired: true)
-        case "transport.toggle_count_in":
-            return await transportButton("Count In")
-        case "view.toggle_mixer":
-            return await transportButton("Mixer")
-        case "view.toggle_inspector":
-            return await transportButton("Inspector")
-        case "view.toggle_library":
-            return await transportButton("Library")
         case "track.create_audio":
             return await changeTrackCount(menuPath: ["Track", "New Audio Track"], delta: 1)
         case "track.create_instrument":
@@ -160,9 +157,9 @@ actor AccessibilityChannel: Channel {
 
         // MARK: - Mixer mutations
         case "mixer.set_volume":
-            return await setMixerValue(params: params, target: .volume)
+            return setMixerValue(params: params, target: .volume)
         case "mixer.set_pan":
-            return await setMixerValue(params: params, target: .pan)
+            return setMixerValue(params: params, target: .pan)
         case "mixer.set_master_volume":
             return setMasterVolume(params: params)
         case "mixer.set_send":
@@ -181,7 +178,7 @@ actor AccessibilityChannel: Channel {
                 return .error("Cannot read the Marker List or find Create Marker")
             }
             AXHelpers.performAction(item, kAXPressAction)
-            guard let after = await readMarkers(), after.count == before.count + 1 else {
+            guard let after = await readMarkers(expecting: before.count + 1) else {
                 return .terminal("Logic did not confirm one new marker")
             }
             let positions = Set(before.map(\.position))
@@ -273,7 +270,7 @@ actor AccessibilityChannel: Channel {
             return outcome ?? .terminal("Sent the File menu command, but could not confirm a change to \(project.path)")
 
         case "edit.undo", "edit.redo":
-            return pressEditMenuItem(prefix: operation == "edit.undo" ? "Undo" : "Redo")
+            return pressEditMenuItem(operation == "edit.undo" ? AXLabels.undo : AXLabels.redo)
 
         case "project.get_info":
             return getProjectInfo()
@@ -323,6 +320,19 @@ actor AccessibilityChannel: Channel {
 
     // MARK: - Transport
 
+    private func setSlider(_ slider: AXUIElement, to target: Double) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while clock.now < deadline, !Task.isCancelled, let current = AXValueExtractors.extractSliderValue(slider) {
+            if abs(current - target) < 0.0001 { return true }
+            AXHelpers.setAttribute(slider, kAXValueAttribute, NSNumber(value: target))
+            guard let next = await AXHelpers.poll(seconds: 0.4, {
+                AXValueExtractors.extractSliderValue(slider).flatMap { $0 != current ? $0 : nil }
+            }), abs(next - target) < abs(current - target) else { return false }
+        }
+        return false
+    }
+
     private func getTransportState() -> ChannelResult {
         guard let transport = AXLogicProElements.getTransportBar() else {
             return .error("Cannot locate transport bar")
@@ -332,312 +342,111 @@ actor AccessibilityChannel: Channel {
     }
 
     private func changeTrackCount(menuPath: [String], delta: Int, selection: Int? = nil, needsSelection: Bool = false) async -> ChannelResult {
+        guard let window = AXLogicProElements.mainWindow() else {
+            return .error("Cannot locate Logic's project window")
+        }
         func count() -> Int? {
-            guard let list = AXLogicProElements.getTrackHeaders(),
+            guard let list = AXLogicProElements.getTrackHeaders(in: window),
                   let rows: [AXUIElement] = AXHelpers.getAttribute(list, kAXChildrenAttribute) else { return nil }
             return rows.count
         }
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front; it disables Track menu commands in the background")
+        }
         if let selection, let failure = await selectTracks([selection]) { return .error(failure) }
+        // Nothing below suspends before the press, so the checks still hold when Logic acts on it.
+        guard AXLogicProElements.isMainWindow(window) else {
+            return .terminal("Logic's main window changed, so the track command was not sent")
+        }
         if needsSelection {
             let rows = Self.selectedRows()
             guard rows.count == 1, selection == nil || selection == rows.first else {
                 return .terminal("Select exactly the requested track before deleting or duplicating it")
             }
         }
-        guard let before = count(), before + delta >= 0,
-              let item = AXLogicProElements.menuItem(path: menuPath) else {
-            return .error("Cannot read tracks or find \(menuPath.joined(separator: " > "))")
-        }
-        AXHelpers.performAction(item, kAXPressAction)
+        guard let before = count(), before + delta >= 0 else { return .error("Cannot read Logic's track list") }
+        if let failure = pressMenuItem(menuPath) { return .error(failure) }
         guard await AXHelpers.poll(seconds: 2, { count() == before + delta ? true : nil }) != nil else {
             return .terminal("Track count did not confirm \(menuPath.last ?? "track command"). Check Logic before retrying.")
         }
         return .success("{\"track_count\":\(before + delta)}")
     }
 
-    private func transportButton(_ name: String, desired: Bool? = nil) async -> ChannelResult {
-        guard let button = AXLogicProElements.findTransportButton(named: name),
-              let current = AXValueExtractors.extractCheckboxState(button) else {
-            return .error("Cannot read transport button: \(name)")
+    /// Turn a Control Bar button on or off, or flip it when `target` is nil, and confirm it
+    /// from Logic's own button state. "Stop" turns playback and recording off.
+    private func setTransport(_ name: String, what: String, to target: Bool?) -> ChannelResult {
+        guard let window = AXLogicProElements.mainWindow(),
+              !AXLogicProElements.transportContainers(in: window).isEmpty else {
+            return .error("Cannot locate Logic's Control Bar")
         }
-        let target = desired ?? !current
-        if current == target { return .success("\(name) already \(target ? "on" : "off")") }
-        AXHelpers.performAction(button, kAXPressAction)
-        guard await AXHelpers.poll(seconds: name == "Record" ? 6 : 2, {
-            AXValueExtractors.extractCheckboxState(button) == target ? true : nil
-        }) != nil else { return .terminal("Could not confirm \(name) changed. Check Logic before retrying.") }
-        return .success("\(name) \(target ? "on" : "off")")
-    }
-
-    /// Set the project tempo using the Control Bar's tempo slider.
-    ///
-    /// The slider does not accept an absolute value. Measured on Logic Pro
-    /// 12.2: with the slider reading 120, writing 140 leaves it at 121 and
-    /// writing 200 also leaves it at 121 — a write moves it exactly one BPM
-    /// toward the number written, whatever that number is. AXIncrement and
-    /// AXDecrement move it in coarser steps (10 BPM in that same build).
-    ///
-    /// So the tempo has to be converged on rather than assigned: coarse
-    /// actions while the gap is wide, single-BPM writes to land exactly, and
-    /// a readback before reporting success. Neither step size is hardcoded —
-    /// every pass re-reads the slider and stops as soon as it stops closing
-    /// the gap, so the loop still terminates if a later Logic Pro changes them.
-    private func setTempo(params: [String: String]) async -> ChannelResult {
-        // The router passes the dispatcher's params through untouched, and the
-        // dispatcher sends "bpm" — the key OSCChannel reads. This channel used
-        // to read "tempo", so the AX fallback could only ever answer "missing
-        // parameter" and no set_tempo ever reached the slider. Accept both.
-        guard let target = Self.parseTempo(params) else {
-            return .error("Missing or invalid '\(ChannelParam.tempo)' parameter")
+        let stopping = name == "Stop"
+        if stopping, AXLogicProElements.findTransportButton(named: "Play", in: window) == nil,
+           AXLogicProElements.findTransportButton(named: "Record", in: window) == nil {
+            return .error("Logic's Control Bar hides Play and Record")
         }
-        guard let slider = AXLogicProElements.getTempoSlider() else {
-            return .error("Cannot locate the tempo slider in the Control Bar")
+        let read = { () -> Bool? in
+            guard AXLogicProElements.isMainWindow(window) else { return nil }
+            return stopping ? AXLogicProElements.transportIsActive(in: window)
+                : AXLogicProElements.transportToggleIsOn(name, in: window)
         }
-        guard var current = tempoSliderValue(slider) else {
-            return .error("Cannot read the current tempo")
+        guard let target = target ?? read().map({ !$0 }) else {
+            return .error("Cannot read \(what) in Logic's Control Bar")
         }
-
-        // Reject rather than queue. A caller that asked twice wants to know
-        // that, and telling it where the slider actually is beats making it
-        // wait out a convergence it did not ask for.
-        //
-        // Nothing above this line suspends, so no second request can slip in
-        // between entering the actor and the flag going up. Keep it that way:
-        // an `await` added above would open exactly the window this closes.
-        guard !tempoChangeInFlight else {
-            return .terminal(
-                "A tempo change is already running; the slider reads "
-                + "\(Self.format(current)) BPM"
-            )
-        }
-        tempoChangeInFlight = true
-        defer { tempoChangeInFlight = false }
-
-        // The step budget bounds nudges, not time: a slider that answers
-        // slowly, or a pass that keeps retrying, can hold the request far
-        // longer than any caller expects. Bound the wall clock too.
-        let clock = ContinuousClock()
-        let started = clock.now
-        let expiry = started.advanced(by: .seconds(ServerConfig.tempoConvergenceDeadline))
-        var expired = false
-
-        var steps = 0
-        // Consecutive passes that could not move the slider at all. Reset by
-        // any pass that does, so this counts a run of failures rather than a
-        // total.
-        var stuckPasses = 0
-        // Cleared if a coarse step ever widens the gap. Measured, the coarse
-        // step is 10 BPM and the loop only reaches for it when at least that
-        // much is left, so this should not fire — but a Logic Pro that steps
-        // by more than the gap would otherwise ping-pong forever.
-        var coarseUsable = true
-
-        // One loop, with the step size taken from the gap that is left.
-        //
-        // This used to be two passes, coarse then fine, and a pass could only
-        // be left for good. Three consecutive AXError -25202 in the coarse
-        // pass — routine on this slider — dropped a full-span move into ±1
-        // writes permanently, and 200 steps of ±1 cannot cover 970 BPM: a
-        // 990 -> 20 request stopped at 763 and a 140 -> 990 at 367, both
-        // exactly 227 BPM in, both out of budget. Choosing per step means a
-        // stuck pass costs one step, not the step size.
-        converge: while steps < ServerConfig.tempoNudgeStepBudget {
-            let gap = target - current
-            guard abs(gap) > Self.tempoTolerance else { break converge }
-            guard clock.now < expiry else { expired = true; break converge }
-            // Re-resolve the slider every pass. Logic Pro invalidates the
-            // element partway through a long nudge sequence — AXError -25202,
-            // kAXErrorInvalidUIElement — and a held reference would strand the
-            // tempo wherever it happened to be, then report that as a failure.
-            guard let slider = AXLogicProElements.getTempoSlider() else { break converge }
-
-            // AXIncrement/AXDecrement move 10 BPM; writing AXValue moves 1
-            // toward whatever was written. Both measured against Logic Pro
-            // 12.2 — neither is documented.
-            let useCoarse = coarseUsable && abs(gap) >= Self.coarseNudgeStep
-            steps += 1
-            switch await nudgeTempo(slider, apply: {
-                if useCoarse {
-                    return AXHelpers.performActionResult(
-                        slider, gap > 0 ? kAXIncrementAction : kAXDecrementAction
-                    )
-                }
-                return AXHelpers.setAttributeResult(
-                    slider, kAXValueAttribute, NSNumber(value: target)
-                )
-            }) {
-            case .cancelled:
-                return .terminal(Self.cancelledMessage(at: current))
-            case .stuck:
-                // Not fatal on its own: the next pass resolves a fresh
-                // element, which is usually all -25202 needs.
-                stuckPasses += 1
-                if stuckPasses >= ServerConfig.tempoStuckPassLimit { break converge }
-            case .moved(let next):
-                stuckPasses = 0
-                if next == current {
-                    // Not necessarily a limit — the read may have been stale.
-                    switch await confirmStall(at: current) {
-                    case .cancelled: return .terminal(Self.cancelledMessage(at: current))
-                    case .atLimit:   break converge
-                    case .moved(let settled): current = settled
-                    }
-                } else {
-                    current = next
-                }
-                if useCoarse && abs(target - current) >= abs(gap) {
-                    coarseUsable = false
-                }
-            }
-        }
-
-        // One last read from a fresh element. The value carried out of the
-        // loops is whatever the final nudge saw, and that read is exactly the
-        // one that may have been stale — reporting it would understate where
-        // the slider actually ended up.
-        if let slider = AXLogicProElements.getTempoSlider(),
-           let settled = tempoSliderValue(slider) {
-            current = settled
-        }
-
-        // Report what the slider actually reads, never what was asked for.
-        guard abs(target - current) <= Self.tempoTolerance else {
-            let limit = expired
-                ? " within \(Self.seconds(clock.now - started))"
-                : ""
-            // Terminal, not .error: the slider was read back, so this is a
-            // measured failure. A channel that cannot read the tempo has
-            // nothing to add except a success it cannot stand behind.
-            return .terminal(
-                "Tempo did not reach \(Self.format(target)) BPM\(limit); the slider stopped at "
-                + "\(Self.format(current)) BPM after \(steps) step(s)"
-            )
-        }
-        return .success("{\"tempo\":\(Self.format(current))}")
-    }
-
-    /// Read the target tempo out of the params the router forwarded.
-    ///
-    /// Accepts "tempo" as well as the canonical key so a caller that predates
-    /// `ChannelParam` still reaches the slider. Not private: the tests pin the
-    /// dispatcher's key to the one this channel reads, which is the check that
-    /// would have caught the original mismatch.
-    static func parseTempo(_ params: [String: String]) -> Double? {
-        ChannelParam.parseTempo(params)
-    }
-
-    /// Half a BPM: the slider reports whole numbers, so anything closer than
-    /// this is the same tempo.
-    private static let tempoTolerance = 0.5
-
-    /// How far AXIncrement/AXDecrement move the tempo slider, measured against
-    /// Logic Pro 12.2. Below this much remaining gap, a coarse step would
-    /// overshoot and the loop writes AXValue for ±1 instead.
-    private static let coarseNudgeStep: Double = 10
-
-    private func tempoSliderValue(_ slider: AXUIElement) -> Double? {
-        (AXHelpers.getValue(slider) as? NSNumber)?.doubleValue
-    }
-
-    /// What a nudge that appeared to change nothing actually means.
-    private enum StallCheck {
-        /// The slider had moved after all; the nudge's read was stale.
-        case moved(Double)
-        /// Unchanged across every re-read: the slider is against 5 or 990.
-        case atLimit
-        case cancelled
-    }
-
-    /// Decide whether the slider really is against a limit.
-    ///
-    /// A nudge that reads back the value it started from means one of two
-    /// things: the slider cannot move any further, or the read landed before
-    /// Logic Pro published the new value. Measured on its own, the slider
-    /// reports a write within ~23ms, well inside the settle delay — but this
-    /// is not the only thing on the Accessibility actor. StatePoller walks the
-    /// track and mixer trees on the same actor, and under that contention a
-    /// stale read showed up in 1 of 3 attempts at a 120 -> 128 request. Taking
-    /// it at face value stopped the fine pass 7 BPM short, and the unverified
-    /// OSC fallback then answered "Set tempo to 128.0 BPM" for it.
-    ///
-    /// So one unchanged read is not evidence. Re-read from a fresh element
-    /// until the value moves or stays put often enough to believe.
-    private func confirmStall(at before: Double) async -> StallCheck {
-        for _ in 0..<ServerConfig.tempoStallConfirmations {
-            do {
-                try await Task.sleep(for: .seconds(ServerConfig.tempoNudgeSettleDelay))
-            } catch {
-                return .cancelled
-            }
-            guard let slider = AXLogicProElements.getTempoSlider(),
-                  let value = tempoSliderValue(slider) else { continue }
-            if value != before { return .moved(value) }
-        }
-        return .atLimit
-    }
-
-    private enum NudgeOutcome {
-        case moved(Double)
-        /// AX kept refusing, or the slider would not budge.
-        case stuck
-        case cancelled
-    }
-
-    /// Apply one nudge and report where the slider settled.
-    ///
-    /// Retries, because this is not the only thing using the Accessibility
-    /// actor: StatePoller reads transport state on its own schedule, and its
-    /// reads land in the `await` gaps between nudges. Logic Pro intermittently
-    /// refuses a nudge while it is servicing those, and treating the first
-    /// refusal as fatal left the tempo stranded partway to the target. The
-    /// caller re-resolves the slider between passes, so a retry here also
-    /// gets a fresh element rather than re-poking an invalidated one.
-    private func nudgeTempo(
-        _ slider: AXUIElement, apply: () -> AXError
-    ) async -> NudgeOutcome {
-        var lastError = AXError.success
-        for attempt in 0..<ServerConfig.tempoNudgeRetries {
-            lastError = apply()
-            // Back off between attempts, so a retry does not arrive while
-            // Logic Pro is still busy with whatever refused the last one.
-            let settle = ServerConfig.tempoNudgeSettleDelay * Double(attempt + 1)
-            do {
-                try await Task.sleep(for: .seconds(settle))
-            } catch {
-                // `try?` here would swallow cancellation and keep nudging a
-                // slider nobody is waiting on any more.
-                return .cancelled
-            }
-            if lastError == .success, let value = tempoSliderValue(slider) {
-                return .moved(value)
-            }
-        }
-        Log.debug(
-            "Tempo nudge gave up after \(ServerConfig.tempoNudgeRetries) attempts, "
-            + "last AXError \(lastError.rawValue)",
-            subsystem: "ax"
+        let outcome = TransportSwitch.set(
+            target,
+            read: read,
+            press: {
+                let button = stopping
+                    ? AXLogicProElements.findStopButton(in: window)
+                    : AXLogicProElements.findTransportButton(named: name, in: window)
+                guard let button, AXLogicProElements.isMainWindow(window) else { return false }
+                return AXHelpers.performAction(button, kAXPressAction)
+            },
+            attempts: name == "Record" ? 200 : 70
         )
-        return .stuck
+        guard AXLogicProElements.isMainWindow(window) else {
+            return .terminal("Logic's main window changed. Check the transport before retrying.")
+        }
+        return TransportSwitch.result(outcome, what: what, target: target)
     }
 
-    private static func cancelledMessage(at tempo: Double) -> String {
-        "Cancelled while setting the tempo; it now reads \(format(tempo)) BPM"
-    }
-
-    /// Elapsed time for a failure message, e.g. "15.0s".
-    private static func seconds(_ elapsed: Duration) -> String {
-        let value = Double(elapsed.components.seconds)
-            + Double(elapsed.components.attoseconds) / 1e18
-        return String(format: "%.1fs", value)
-    }
-
-    /// Trim the trailing ".0" so a whole-number tempo reads as "140".
-    private static func format(_ value: Double) -> String {
-        // Int(value) traps on anything Int cannot hold, and infinity satisfies
-        // `value == value.rounded()`. `current` is whatever the slider reported,
-        // so this has to stay total even when the value is nonsense.
-        guard value.isFinite, value.magnitude < 1e15 else { return String(value) }
-        return value == value.rounded() ? String(Int(value)) : String(value)
+    private func setTempo(params: [String: String]) -> ChannelResult {
+        guard let target = TempoStepper.target(from: params) else {
+            return .error("Missing or invalid 'bpm' parameter")
+        }
+        guard let window = AXLogicProElements.mainWindow() else {
+            return .error("Cannot locate Logic's project window")
+        }
+        if let slider = AXLogicProElements.findTempoSlider(in: window) {
+            let control = AXSteppedSlider.control(
+                find: { AXLogicProElements.findTempoSlider(in: window) },
+                range: AXSteppedSlider.range(of: slider) ?? 5...990
+            )
+            return TempoStepper.result(TempoStepper.drive(to: target, control: control), target: target)
+        }
+        // Older Logic: an editable tempo text field.
+        guard AXLogicProElements.isMainWindow(window),
+              let transport = AXLogicProElements.transportContainers(in: window).first else {
+            return .error("Cannot locate Logic's transport bar")
+        }
+        let texts = AXHelpers.findAllDescendants(of: transport, role: kAXTextFieldRole, maxDepth: 4)
+        for field in texts {
+            let desc = AXHelpers.getDescription(field)?.lowercased() ?? ""
+            guard desc.contains("tempo") || desc.contains("bpm") else { continue }
+            let text = TempoStepper.format(target)
+            AXHelpers.setAttribute(field, kAXValueAttribute, text as CFTypeRef)
+            AXHelpers.performAction(field, kAXConfirmAction)
+            Thread.sleep(forTimeInterval: ServerConfig.verifyAfterWriteDelay)
+            let raw = AXHelpers.getValue(field)
+            let shown = (raw as? NSNumber)?.doubleValue
+                ?? (raw as? String).flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+            if let shown, abs(shown - target) <= TempoStepper.policy.tolerance {
+                return .success("Tempo set to \(text) BPM (read back from Logic)")
+            }
+            let seen = shown.map { "\(TempoStepper.format($0)) BPM" } ?? "nothing readable"
+            return .error("Wrote \(text) BPM to Logic's tempo field, but it shows \(seen)")
+        }
+        return .error("Cannot locate Logic's tempo control")
     }
 
     // MARK: - Tracks
@@ -720,13 +529,10 @@ actor AccessibilityChannel: Channel {
     private static func alignedMixerStrips(_ headers: [AXUIElement]) -> (AXUIElement, [AXUIElement])? {
         guard let mixer = AXLogicProElements.getMixerArea() else { return nil }
         let strips = AXHelpers.getChildren(mixer)
-        let headerNames = headers.map { AXValueExtractors.extractTrackState(from: $0, index: 0).name }
+        let headerNames = headers.map(AXValueExtractors.extractTrackName)
         // A strip's AXDescription sometimes shows other text (measured: "140 1 4"),
         // but its name field's value is always the track name.
-        let stripNames = strips.prefix(headers.count).map { strip in
-            AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
-                .flatMap { AXHelpers.getValue($0) as? String } ?? ""
-        }
+        let stripNames = strips.prefix(headers.count).map { AXLogicProElements.stripName($0) ?? "" }
         let stackRows = Set(headers.indices.filter { AXValueExtractors.isStackHeader(headers[$0]) })
         guard SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: headerNames, stackRows: stackRows) else {
             return nil
@@ -771,10 +577,15 @@ actor AccessibilityChannel: Channel {
 
     /// Logic greys out Track menu commands while it is in the background.
     private func pressMenu(_ path: [String]) async -> String? {
-        let label = path.joined(separator: " > ")
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return "Could not bring Logic Pro to the front; it disables \(label) in the background"
+            return "Could not bring Logic Pro to the front; it disables \(path.joined(separator: " > ")) in the background"
         }
+        return pressMenuItem(path)
+    }
+
+    /// Press a menu item, with Logic already frontmost. Returns why it could not, or nil.
+    private func pressMenuItem(_ path: [String]) -> String? {
+        let label = path.joined(separator: " > ")
         guard let item = AXLogicProElements.menuItem(path: path) else {
             return "Cannot find the menu item \(label)"
         }
@@ -1071,12 +882,7 @@ actor AccessibilityChannel: Channel {
         }
         // Only a value that is clearly on or off counts; anything else means "can't read it".
         let state = { () -> Bool? in
-            switch AXHelpers.getValue(button) {
-            case let number as NSNumber where number == 0 || number == 1: number.boolValue
-            case let text as String where ["0", "false"].contains(text.lowercased()): false
-            case let text as String where ["1", "true"].contains(text.lowercased()): true
-            default: nil
-            }
+            AXValueExtractors.toggleState(AXHelpers.getValue(button))
         }
         // The button flips on each press, so press only when it isn't already in the requested state.
         guard let current = state() else {
@@ -1188,7 +994,9 @@ actor AccessibilityChannel: Channel {
         case pan
     }
 
-    private func readMarkers() async -> [MarkerState]? {
+    /// Read the Marker List, opening it if needed. With `expecting`, wait until it shows that
+    /// many markers: an open list keeps showing its old rows for a moment after a change.
+    private func readMarkers(expecting count: Int? = nil) async -> [MarkerState]? {
         let existing = AXLogicProElements.markerListWindow()
         if existing == nil {
             guard let item = AXLogicProElements.menuItem(path: ["Navigate", "Open Marker List"]) else { return nil }
@@ -1217,7 +1025,7 @@ actor AccessibilityChannel: Channel {
                     .compactMap(AXHelpers.getDescription).first { !$0.isEmpty } ?? ""
                 markers.append(MarkerState(id: index, name: name, position: position.map(String.init).joined(separator: " ")))
             }
-            return markers
+            return count == nil || markers.count == count ? markers : nil
         }
     }
 
@@ -1258,11 +1066,18 @@ actor AccessibilityChannel: Channel {
         let eqButton = AXLogicProElements.stripControl(
             strip, role: kAXButtonRole, description: AXLogicProElements.StripControl.eq
         )
+        // Report in the units logic_mixer writes: volume 0-1 of the fader's travel
+        // (plus Logic's dB readout), pan -1 (left) to 1 (right).
+        let faderRange = fader.flatMap(AXSteppedSlider.range) ?? 0...233
         return ChannelStripState(
             trackIndex: index,
             name: AXHelpers.getDescription(strip),
-            volume: fader.flatMap { AXValueExtractors.extractSliderValue($0) } ?? 0.0,
-            pan: panKnob.flatMap { AXValueExtractors.extractSliderValue($0) } ?? 0.0,
+            volume: fader.flatMap(AXSteppedSlider.rawValue).map {
+                MixerScale.normalizedFader(position: $0, range: faderRange)
+            } ?? 0.0,
+            volumeDb: fader.flatMap { MixerScale.decibels(from: AXSteppedSlider.valueDescription($0)) }
+                .map(MixerScale.formatDecibels),
+            pan: panKnob.flatMap(AXSteppedSlider.rawValue).map { MixerScale.normalizedPan(position: $0) } ?? 0.0,
             eqEnabled: AXLabels.onState.matches(
                 eqButton.flatMap { AXHelpers.getAttribute($0, kAXValueAttribute) }
             ),
@@ -1348,60 +1163,135 @@ actor AccessibilityChannel: Channel {
         return encodeResult(PluginSlotState(index: slot.index, name: slot.name, isBypassed: desired))
     }
 
-    private func setMixerValue(params: [String: String], target: MixerTarget) async -> ChannelResult {
-        guard let index = params["track"].flatMap(Int.init), let value = params["value"].flatMap(Double.init),
-              let header = AXLogicProElements.findTrackHeader(at: index) else { return .error("Cannot find the requested track") }
-        let sliders = AXHelpers.findAllDescendants(of: header, role: kAXSliderRole, maxDepth: 2)
-        var slider = sliders.first { element in
-            switch target {
-            case .volume: return AXHelpers.getDescription(element) == "Volume" || AXLabels.volumeFader.matches(AXHelpers.getDescription(element))
-            case .pan: return AXLabels.pan.matches(AXHelpers.getDescription(element)) ||
-                ((AXHelpers.getAttribute(element, kAXHelpAttribute) as String?) ?? "").hasPrefix("Pan")
-            }
-        }
-        if slider == nil, let (_, strips) = Self.alignedMixerStrips(AXLogicProElements.allTrackHeaders()), strips.indices.contains(index) {
-            let label = target == .volume ? AXLabels.volumeFader : AXLabels.pan
-            slider = AXLogicProElements.stripControl(strips[index], role: kAXSliderRole, description: label)
-        }
-        guard let slider, let range = AXValueExtractors.extractSliderRange(slider),
-              range.max > range.min else { return .error("Cannot read the \(target) slider range for track \(index)") }
-        let fraction = target == .volume ? value : (value + 1) / 2
-        guard (0...1).contains(fraction) else { return .terminal("Value is outside the \(target) range") }
-        let raw: Double
-        if target == .pan, range.min < 0, range.max > 0 {
-            raw = value * (value < 0 ? -range.min : range.max)
-        } else {
-            raw = range.min + fraction * (range.max - range.min)
-        }
-        let expected = range.max - range.min > 2 ? raw.rounded() : raw
-        guard await setSlider(slider, to: expected) else { return .terminal("Could not confirm \(target) on track \(index)") }
-        return .success("{\"track\":\(index),\"\(target)\":\(value),\"raw\":\(expected)}")
-    }
+    private static let mixerClosedMessage =
+        "Logic's Mixer is not open. Open it (press X in Logic) so its faders can be read and set."
 
-    private func setSlider(_ slider: AXUIElement, to target: Double) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(5)
-        while clock.now < deadline, !Task.isCancelled, let current = AXValueExtractors.extractSliderValue(slider) {
-            if abs(current - target) < 0.0001 { return true }
-            AXHelpers.setAttribute(slider, kAXValueAttribute, NSNumber(value: target))
-            guard let next = await AXHelpers.poll(seconds: 0.4, {
-                AXValueExtractors.extractSliderValue(slider).flatMap { $0 != current ? $0 : nil }
-            }), abs(next - target) < abs(current - target) else { return false }
+    private func setMixerValue(params: [String: String], target: MixerTarget) -> ChannelResult {
+        guard let indexStr = params["track"], let index = Int(indexStr) else {
+            return .error("Missing or invalid 'track' parameter")
         }
-        return false
+        guard let window = AXLogicProElements.mainWindow(),
+              let mixer = AXLogicProElements.getMixerArea(in: window) else { return .error(Self.mixerClosedMessage) }
+        guard let rail = AXLogicProElements.getTrackHeaders(in: window) else {
+            return .error("Cannot locate Logic's track list")
+        }
+        let headers = AXHelpers.getChildren(rail)
+        guard let binding = MixerStripTarget.track(
+            index: index, trackNames: headers.map(AXValueExtractors.extractTrackName),
+            stripNames: AXHelpers.getChildren(mixer).map(AXLogicProElements.stripName)
+        ) else {
+            return .error("Cannot match track \(index) to a unique mixer strip. Check logic://tracks and the Mixer in Tracks view.")
+        }
+        let header = headers[index]
+        let name = "'\(binding.name)' (track \(index))"
+        let description = target == .volume
+            ? AXLogicProElements.StripControl.volume
+            : AXLogicProElements.StripControl.pan
+        let find = { () -> AXUIElement? in
+            guard AXLogicProElements.isMainWindow(window) else { return nil }
+            let rows = AXHelpers.getChildren(rail)
+            guard rows.indices.contains(index), CFEqual(header, rows[index]),
+                  AXValueExtractors.extractTrackName(from: header) == binding.name,
+                  let strip = binding.resolve(in: AXHelpers.getChildren(mixer), name: AXLogicProElements.stripName)
+            else { return nil }
+            return AXLogicProElements.stripControl(strip, role: kAXSliderRole, description: description)
+        }
+        switch target {
+        case .volume:
+            return setFader(find: find, name: name, params: params)
+        case .pan:
+            guard let valueStr = params["value"], let value = Double(valueStr) else {
+                return .error("Missing or invalid 'value' parameter")
+            }
+            guard let knob = find() else { return .error("\(name) has no pan control") }
+            let position = MixerScale.panPosition(normalized: value)
+            let control = AXSteppedSlider.control(
+                find: find, range: AXSteppedSlider.range(of: knob) ?? MixerScale.panLeft...MixerScale.panRight
+            )
+            let outcome = SteppedControl.drive(to: position, control: control, policy: MixerScale.positionPolicy)
+            return Self.mixerResult(outcome, what: "pan", name: name, target: position, format: {
+                "\(Int($0)) (\(String(format: "%.2f", MixerScale.normalizedPan(position: $0))))"
+            })
+        }
     }
 
     private func setMasterVolume(params: [String: String]) -> ChannelResult {
+        guard let window = AXLogicProElements.mainWindow(),
+              let mixer = AXLogicProElements.getMixerArea(in: window) else { return .error(Self.mixerClosedMessage) }
+        let descriptions = AXHelpers.getChildren(mixer).map(AXHelpers.getDescription)
+        guard let binding = MixerStripTarget.master(descriptions: descriptions) else {
+            return .error("Cannot identify a unique Master or Stereo Out strip in the Mixer")
+        }
+        let find = { () -> AXUIElement? in
+            guard AXLogicProElements.isMainWindow(window),
+                  let strip = binding.resolve(in: AXHelpers.getChildren(mixer), name: AXHelpers.getDescription)
+            else { return nil }
+            return AXLogicProElements.stripControl(
+                strip, role: kAXSliderRole, description: AXLogicProElements.StripControl.volume
+            )
+        }
+        return setFader(find: find, name: binding.name, params: params)
+    }
+
+    /// Move a volume fader to `db` (Logic's own dB readout) or `value` (0-1 of its
+    /// travel), stepping it and confirming each step by reading Logic back.
+    private func setFader(
+        find: @escaping () -> AXUIElement?, name: String, params: [String: String]
+    ) -> ChannelResult {
+        guard let fader = find() else { return .error("\(name) has no volume fader") }
+        let positions = AXSteppedSlider.range(of: fader) ?? 0...233
+        let summary = { (expected: Double) -> String? in
+            guard let slider = find(), let position = AXSteppedSlider.rawValue(slider) else { return nil }
+            let db = MixerScale.decibels(from: AXSteppedSlider.valueDescription(slider))
+            guard (params["db"] == nil ? position : db) == expected else { return nil }
+            let normalized = MixerScale.normalizedFader(position: position, range: positions)
+            return "\(db.map(MixerScale.formatDecibels) ?? "? dB") (fader \(Int(position)) of "
+                + "\(Int(positions.upperBound)), value \(String(format: "%.2f", normalized)))"
+        }
+        if let dbStr = params["db"] {
+            guard let db = Double(dbStr), db.isFinite else { return .error("Invalid 'db' parameter") }
+            let control = AXSteppedSlider.control(find: find, range: -Double.infinity...6) {
+                MixerScale.decibels(from: AXSteppedSlider.valueDescription($0))
+            }
+            let outcome = SteppedControl.drive(to: db, control: control, policy: MixerScale.decibelPolicy)
+            return Self.mixerResult(
+                outcome, what: "volume", name: name, target: db, format: MixerScale.formatDecibels, shown: summary
+            )
+        }
         guard let valueStr = params["value"], let value = Double(valueStr) else {
-            return .error("Missing or invalid 'value' parameter")
+            return .error("Missing 'value' (0.0-1.0) or 'db' parameter")
         }
-        guard let slider = AXLogicProElements.findMasterFader() else {
-            return .error("Cannot find master volume control")
+        let position = MixerScale.faderPosition(normalized: value, range: positions)
+        let control = AXSteppedSlider.control(find: find, range: positions)
+        let outcome = SteppedControl.drive(to: position, control: control, policy: MixerScale.positionPolicy)
+        return Self.mixerResult(
+            outcome, what: "volume", name: name, target: position, format: { "fader \(Int($0))" }, shown: summary
+        )
+    }
+
+    /// Success only when Logic's readback agrees; the message says what Logic shows.
+    static func mixerResult(
+        _ outcome: SteppedControl.Outcome, what: String, name: String, target: Double,
+        format: (Double) -> String, shown: ((Double) -> String?)? = nil
+    ) -> ChannelResult {
+        switch outcome {
+        case .reached(let value), .closest(let value):
+            let level: String
+            if let shown {
+                guard let confirmed = shown(value) else {
+                    return .error("Could not confirm the final \(what) of \(name). Check Logic before retrying.")
+                }
+                level = confirmed
+            } else {
+                level = format(value)
+            }
+            let detail = if case .closest = outcome { ", the nearest step to \(format(target))" } else { "" }
+            return .success("Set \(what) of \(name) to \(level)\(detail) (read back from Logic)")
+        case .failed(let failure):
+            return .error(SteppedControl.message(
+                for: failure, target: target, what: "\(what) on \(name)", format: format
+            ))
         }
-        guard AXHelpers.setAttribute(slider, kAXValueAttribute, NSNumber(value: value)) else {
-            return .error("Failed to set master volume control")
-        }
-        return .success("{\"master_volume\":\(value)}")
     }
 
     // MARK: - Project
@@ -1418,25 +1308,26 @@ actor AccessibilityChannel: Channel {
         AXLogicProElements.mainWindow().flatMap(AXLogicProElements.documentURL)
     }
 
-    private func pressEditMenuItem(prefix: String) -> ChannelResult {
-        guard let edit = AXLogicProElements.menuItem(path: ["Edit"]) else {
+    /// Press Edit > Undo or Redo. `.error` means no menu item was found, for example in a
+    /// language `AXLabels` does not know, so the keyboard shortcut may still be tried.
+    private func pressEditMenuItem(_ command: AXLabel) -> ChannelResult {
+        guard let bar = AXLogicProElements.getMenuBar(),
+              let edit = AXHelpers.getChildren(bar).first(where: { AXLabels.editMenu.matches(AXHelpers.getTitle($0)) }) else {
             return .error("Cannot find the Edit menu")
         }
         AXHelpers.performAction(edit, kAXPressAction)
         usleep(150_000)
         guard let menu = AXHelpers.getChildren(edit).first else { return .error("Cannot open the Edit menu") }
-        guard let item = AXHelpers.getChildren(menu).first(where: {
-            let title = AXHelpers.getTitle($0) ?? ""
-            return title.hasPrefix(prefix) && !title.hasPrefix("\(prefix) History")
-        }) else {
+        guard let item = AXHelpers.getChildren(menu).first(where: { command.isMenuCommand(AXHelpers.getTitle($0)) }) else {
             AXHelpers.performAction(menu, kAXCancelAction)
-            return .error("Cannot find Edit › \(prefix)")
+            usleep(300_000)
+            return .error("Cannot find Edit > \(command)")
         }
-        let title = AXHelpers.getTitle(item) ?? prefix
+        let title = AXHelpers.getTitle(item) ?? command.description
         guard (AXHelpers.getAttribute(item, kAXEnabledAttribute) as Bool?) ?? true,
               AXHelpers.performAction(item, kAXPressAction) else {
             AXHelpers.performAction(menu, kAXCancelAction)
-            return .error("Nothing to \(prefix.lowercased())")
+            return .terminal("Nothing to \(command.description.lowercased())")
         }
         usleep(300_000)  // let the menu finish closing; an immediate click elsewhere can be lost
         return .unverified("Pressed \(title). Logic has no independent undo-history readback.")

@@ -6,9 +6,17 @@ import Foundation
 /// If the primary channel fails or is unavailable, the router tries
 /// each fallback in order.
 actor ChannelRouter {
-    private let dialogBlocker: (@Sendable () -> String?)?
+    /// Why Logic's UI cannot be used right now.
+    enum UIBlock: Sendable {
+        /// Logic is showing a dialog. Every change waits for an answer.
+        case dialog(String)
+        /// Logic's windows cannot be inspected. Channels that never touch them still work.
+        case unreadable(String)
+    }
 
-    init(dialogBlocker: (@Sendable () -> String?)? = nil) {
+    private let dialogBlocker: (@Sendable () -> UIBlock?)?
+
+    init(dialogBlocker: (@Sendable () -> UIBlock?)? = nil) {
         self.dialogBlocker = dialogBlocker
     }
 
@@ -17,20 +25,22 @@ actor ChannelRouter {
     /// Static routing table: operation → ordered list of channels to try.
     /// Operations are prefixed by category (e.g., "transport.play", "track.mute").
     private static let routingTable: [String: [ChannelID]] = [
-        // Transport
+        // Transport: Accessibility first, because it presses Logic's own buttons and reads
+        // their state back. The fallback is Logic's own Play and Stop keys. MMC always
+        // "succeeds" and Logic ignores it unless set up to receive it, so it never carries
+        // play, stop or pause.
         "transport.play":             [.accessibility, .cgEvent],
-        "transport.stop":             [.cgEvent],
+        "transport.stop":             [.accessibility, .cgEvent],
         "transport.record":           [.accessibility, .coreMIDI],
         "transport.pause":            [.cgEvent],
         "transport.rewind":           [.cgEvent, .coreMIDI],
         "transport.fast_forward":     [.cgEvent, .coreMIDI],
-        "transport.toggle_count_in": [.accessibility],
+        "transport.toggle_count_in":  [.accessibility],
         "transport.toggle_cycle":     [.accessibility, .cgEvent],
         "transport.toggle_metronome": [.accessibility, .cgEvent],
-        // Accessibility first: route() returns on the first non-error result,
-        // and OSC can only ever answer .unverified, so listing OSC first meant
-        // the channel that can read the tempo back never ran at all.
-        "transport.set_tempo":        [.accessibility, .osc],
+        // Accessibility only: it reads the tempo back. OSC is fire-and-forget and
+        // Logic ignores it unless set up as an OSC control surface, yet the send "succeeds".
+        "transport.set_tempo":        [.accessibility],
         "transport.get_state":        [.accessibility],
         "transport.goto_position":    [.accessibility, .cgEvent],
 
@@ -59,16 +69,17 @@ actor ChannelRouter {
         "track.get_stack_kind":       [.accessibility],
         "track.close_stacks":         [.accessibility],
 
-        // Mixer — OSC primary for continuous, AX fallback
+        // Mixer — Accessibility only: it reads every write back. OSC sends are
+        // fire-and-forget and Logic ignores them unless set up as an OSC control surface.
         "mixer.get_state":            [.accessibility],
-        "mixer.set_volume":           [.accessibility, .osc],
-        "mixer.set_pan":              [.accessibility, .osc],
-        "mixer.set_send":             [.osc, .accessibility],
+        "mixer.set_volume":           [.accessibility],
+        "mixer.set_pan":              [.accessibility],
+        "mixer.set_send":             [.accessibility],
         "mixer.set_output":           [.accessibility],
         "mixer.set_input":            [.accessibility],
         "mixer.get_channel_strip":    [.accessibility],
         "mixer.set_master_volume":    [.accessibility],
-        "mixer.set_output_volume":    [.osc, .accessibility],
+        "mixer.set_output_volume":    [.accessibility],
         "mixer.get_bus_routing":      [.accessibility],
         "mixer.toggle_eq":            [.accessibility],
         "mixer.reset_strip":          [.accessibility],
@@ -102,9 +113,10 @@ actor ChannelRouter {
         "nav.zoom_to_fit":            [.cgEvent],
         "nav.set_zoom_level":         [.cgEvent],
 
-        // Editing — keyboard primary
-        "edit.undo":                  [.accessibility],
-        "edit.redo":                  [.accessibility],
+        // Editing — keyboard primary. Undo and redo read the Edit menu first, and use the
+        // keyboard when the menu's language is unknown.
+        "edit.undo":                  [.accessibility, .cgEvent],
+        "edit.redo":                  [.accessibility, .cgEvent],
         "edit.cut":                   [.cgEvent],
         "edit.copy":                  [.cgEvent],
         "edit.paste":                 [.cgEvent],
@@ -206,14 +218,21 @@ actor ChannelRouter {
             return .success("No channel required for \(operation)")
         }
 
+        var unreadable: String?
         let needsWindow = operation == "nav.get_markers" || !operation.contains(".get_")
         if needsWindow, !operation.hasPrefix("dialog."), operation != "plugin.list",
            operation != "midi.list_ports", operation != "project.bounce_export",
-           let reason = dialogBlocker?() { return .error(reason) }
+           let block = dialogBlocker?() {
+            switch block {
+            case .dialog(let reason): return .error(reason)
+            case .unreadable(let reason): unreadable = reason
+            }
+        }
 
         var errors: [String] = []
+        if let unreadable, chain.contains(where: \.usesLogicUI) { errors.append(unreadable) }
 
-        for channelID in chain {
+        for channelID in chain where unreadable == nil || !channelID.usesLogicUI {
             guard let channel = channels[channelID] else {
                 Log.debug("Channel \(channelID.rawValue) not registered, skipping", subsystem: "router")
                 continue
@@ -240,11 +259,6 @@ actor ChannelRouter {
                 Log.debug("\(operation) failed via \(channelID.rawValue): \(msg), trying next", subsystem: "router")
                 errors.append("\(channelID.rawValue): \(msg)")
             case .terminal(let msg):
-                // The channel knows the answer. Every channel below it is a
-                // weaker way to do the same thing — for set_tempo, one that
-                // cannot read the tempo back at all — so falling through
-                // would replace a known failure with an unverifiable claim
-                // of success.
                 Log.debug("\(operation) answered conclusively by \(channelID.rawValue): \(msg), not trying others", subsystem: "router")
                 return result
             }

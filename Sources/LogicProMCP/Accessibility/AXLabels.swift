@@ -30,6 +30,11 @@ struct AXLabel: Sendable, Hashable, CustomStringConvertible {
         }
     }
 
+    /// True for a menu title such as "Undo Rename Track", but not the "Undo History" submenu.
+    func isMenuCommand(_ title: String?) -> Bool {
+        isPrefix(of: title) && !variants.contains { title?.hasPrefix("\($0) History") == true }
+    }
+
     /// True when `value` contains any variant.
     func isContained(in value: String?) -> Bool {
         guard let value, !value.isEmpty else { return false }
@@ -73,6 +78,7 @@ enum AXLabels {
 
     // MARK: Transport
     static let play = make("play", ["Play", "播放"])
+    static let stop = make("stop", ["Stop"])
     static let inputMonitoring = make("inputMonitoring", ["Input Monitoring"])
     static let cycle = make("cycle", ["Cycle", "循環"])
     static let metronome = make("metronome", ["Metronome", "節拍器卡嗒聲"])
@@ -81,6 +87,14 @@ enum AXLabels {
     // MARK: Dialogs
     static let ok = make("ok", ["OK", "好"])
     static let replace = make("replace", ["Replace", "取代"])
+    /// The Bounce dialog's PCM Format popup.
+    static let interleaved = make("interleaved", ["Interleaved", "交錯"])
+    static let split = make("split", ["Split"])
+
+    // MARK: Menus
+    static let editMenu = make("editMenu", ["Edit"])
+    static let undo = make("undo", ["Undo"])
+    static let redo = make("redo", ["Redo"])
 
     /// Map a legacy English control name to its label, so callers that still
     /// pass "Cycle"/"Mute"/... keep working in every language.
@@ -88,7 +102,7 @@ enum AXLabels {
         let known: [AXLabel] = [
             controlBar, tracksHeader, mixer, volumeFader, pan, eq, masterStrip,
             stereoOutStrip, bypass, onState, mute, solo, recordEnable, record,
-            hasFocus, play, inputMonitoring, cycle, metronome, tempo, ok, replace,
+            hasFocus, play, stop, inputMonitoring, cycle, metronome, tempo, ok, replace,
         ]
         return known.first { $0.variants.first?.caseInsensitiveCompare(name) == .orderedSame }
             ?? AXLabel(key: name, variants: [name])

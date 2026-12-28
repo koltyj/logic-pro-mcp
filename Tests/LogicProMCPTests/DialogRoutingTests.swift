@@ -3,13 +3,42 @@ import XCTest
 
 final class DialogRoutingTests: XCTestCase {
     func testMarkerListCannotOpenBehindDialogButInspectionStillWorks() async {
-        let router = ChannelRouter(dialogBlocker: { "Logic is asking whether to save" })
+        let router = ChannelRouter(dialogBlocker: { .dialog("Logic is asking whether to save") })
         await router.register(DialogChannel())
         let markers = await router.route(operation: "nav.get_markers")
         XCTAssertFalse(markers.isSuccess, "get_markers opens a window and must respect a pending dialog")
         XCTAssertEqual(markers.message, "Logic is asking whether to save")
         let state = await router.route(operation: "dialog.state")
         XCTAssertEqual(state.message, "Save changes?")
+    }
+
+    /// Without Accessibility permission Logic's windows are unreadable, but MIDI still works.
+    func testUnreadableWindowsBlockOnlyChannelsThatUseThem() async {
+        let router = ChannelRouter(dialogBlocker: { .unreadable("Cannot inspect Logic's windows") })
+        let keyboard = CapturingChannel(id: .cgEvent)
+        await router.register(DialogChannel())
+        await router.register(keyboard)
+        await router.register(CapturingChannel(id: .coreMIDI, response: .unverified("MIDI sent")))
+
+        let note = await router.route(operation: "midi.send_note")
+        XCTAssertEqual(note.message, "MIDI sent")
+        let record = await router.route(operation: "transport.record")
+        XCTAssertEqual(record.message, "MIDI sent", "the MIDI fallback must stay reachable")
+        let delete = await router.route(operation: "edit.delete")
+        XCTAssertFalse(delete.isSuccess, "a keystroke could answer a dialog nobody can see")
+        XCTAssertTrue(delete.message.contains("Cannot inspect Logic's windows"), delete.message)
+        let keystroke = await keyboard.lastCall
+        XCTAssertNil(keystroke)
+    }
+
+    func testAnOpenDialogStillBlocksMIDI() async {
+        let router = ChannelRouter(dialogBlocker: { .dialog("Save changes?") })
+        let midi = CapturingChannel(id: .coreMIDI)
+        await router.register(midi)
+        let note = await router.route(operation: "midi.send_note")
+        XCTAssertEqual(note.message, "Save changes?")
+        let call = await midi.lastCall
+        XCTAssertNil(call)
     }
 }
 

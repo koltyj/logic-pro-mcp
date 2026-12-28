@@ -2,11 +2,37 @@ import XCTest
 @testable import LogicProMCP
 
 final class CommandRoutingTests: XCTestCase {
-    func testTransportWorksWithoutRoutingPlaybackThroughMMC() {
-        XCTAssertEqual(ChannelRouter.channelChain(for: "transport.play"), [.accessibility, .cgEvent])
-        XCTAssertEqual(ChannelRouter.channelChain(for: "transport.stop"), [.cgEvent])
-        XCTAssertEqual(ChannelRouter.channelChain(for: "transport.pause"), [.cgEvent])
-        XCTAssertEqual(ChannelRouter.channelChain(for: "transport.record"), [.accessibility, .coreMIDI])
+    /// MMC always reports that it sent the message and Logic ignores it by default, so it must
+    /// not end the chain before Logic's own Play and Stop keys are tried.
+    func testPlaybackFallsBackToTheKeyboardAndNeverToMMC() async {
+        for command in ["play", "stop", "pause"] {
+            let router = ChannelRouter()
+            let midi = CapturingChannel(id: .coreMIDI, response: .unverified("MMC sent"))
+            await router.register(CapturingChannel(id: .accessibility, response: .error("Control Bar hidden")))
+            await router.register(midi)
+            await router.register(CapturingChannel(id: .cgEvent, response: .success("key sent")))
+            let result = await router.route(operation: "transport.\(command)")
+            XCTAssertEqual(result.message, "key sent", command)
+            let mmc = await midi.lastCall
+            XCTAssertNil(mmc, "\(command) went to MMC")
+        }
+    }
+
+    /// Undo and redo find their menu items by title, so in a Logic language without known
+    /// titles they need the keyboard. "Nothing to undo" is an answer and must not reach it.
+    func testUndoUsesTheKeyboardOnlyWhenTheMenuWasNotFound() async {
+        for command in ["undo", "redo"] {
+            for (menu, expected) in [
+                (ChannelResult.error("Cannot find the Edit menu"), "key sent"),
+                (.terminal("Nothing to \(command)"), "Nothing to \(command)"),
+            ] {
+                let router = ChannelRouter()
+                await router.register(CapturingChannel(id: .accessibility, response: menu))
+                await router.register(CapturingChannel(id: .cgEvent, response: .unverified("key sent")))
+                let result = await router.route(operation: "edit.\(command)")
+                XCTAssertEqual(result.message, expected)
+            }
+        }
     }
 
     func testPianoRollUsesItsOwnShortcut() {
