@@ -106,7 +106,7 @@ Each command routes through the fastest available channel, with automatic fallba
 | `logic://tracks` | All tracks: mute/solo/arm, color, stack membership | read live |
 | `logic://tracks/{index}` | Single track detail | read live |
 | `logic://mixer` | All channel strips: volume, pan, plugins | read live, needs the Mixer open |
-| `logic://project/info` | Project name, sample rate, time sig | read live |
+| `logic://project/info` | Project name, tempo, time signature, track count; sample rate as saved | read live |
 | `logic://midi/ports` | Available MIDI ports | read live |
 | `logic://system/health` | Channel status, cache, permissions | on-demand |
 
@@ -271,7 +271,8 @@ Logic Pro does not expose a programmatic API. This server works within macOS pla
 - Plugin names come from the channel strip as displayed, so long names are truncated (e.g. `RX 10 Repa`), and inserts are only readable while the strip's insert area is visible
 - Plugin parameter control is limited to what's visible in the UI
 - Setting volume or pan and reading or bypassing inserts need the Mixer open in the main window (press X) and a track name no other track shares, so a write cannot land on the wrong strip
-- Undo and redo use the Edit menu in English and Cmd+Z / Shift+Cmd+Z in other languages
+- Undo and redo use the Edit menu in English and Cmd+Z / Shift+Cmd+Z in other languages, where they cannot be confirmed
+- Recording needs the Record button in the Control Bar, and tempo and count-in need the Control Bar to be visible
 - Track color is write-only from Logic's side; see the notes under "What's supported"
 
 This is the ceiling for Logic Pro automation given Apple's constraints.
