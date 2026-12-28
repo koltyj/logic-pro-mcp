@@ -11,7 +11,7 @@ enum Reading<Value> {
 extension AXHelpers {
     static func read<T>(_ element: AXUIElement, _ attribute: String) -> Reading<T> {
         var value: AnyObject?
-        switch AXUIElementCopyAttributeValue(element, attribute as CFString, &value) {
+        switch copy(element, attribute, &value) {
         case .success: return (value as? T).map(Reading.value) ?? .failed
         case .noValue, .attributeUnsupported: return .absent
         default: return .failed

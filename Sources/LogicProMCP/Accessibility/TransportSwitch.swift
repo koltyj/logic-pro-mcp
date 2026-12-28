@@ -28,7 +28,7 @@ enum TransportSwitch {
         read: () -> Bool?,
         press: () -> Bool,
         settle: () -> Void = { Thread.sleep(forTimeInterval: 0.03) },
-        attempts: Int = 40
+        seconds: Double = 2
     ) -> Outcome {
         guard let current = read() else {
             let reason = "Cannot read Logic's transport state, so nothing was pressed"
@@ -36,10 +36,11 @@ enum TransportSwitch {
         }
         if current == target { return .already }
         guard press() else { return .failed("Logic refused the button press") }
-        for _ in 0..<attempts {
+        let deadline = Date().addingTimeInterval(seconds)
+        repeat {
             if read() == target { return .changed }
             settle()
-        }
+        } while Date() < deadline
         return .unconfirmed("Could not confirm the change after the press. Check Logic before retrying.")
     }
 

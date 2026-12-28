@@ -3,12 +3,16 @@
 enum Playhead {
     static let axes = ["bar", "beat", "division", "tick"]
 
-    static func text(bar: Int?, beat: Int?, division: Int?, tick: Int?) -> String? {
-        guard let bar, let beat else { return nil }
-        var parts = [bar, beat]
-        if let division {
-            parts.append(division)
-            if let tick { parts.append(tick) }
+    /// The position from what each axis showed. Nil when bar or beat is hidden, or when any axis
+    /// is there but could not be read: that is a failed read, not a shorter display.
+    static func text(_ shown: [Reading<Int>]) -> String? {
+        var parts: [Int] = []
+        for axis in shown {
+            switch axis {
+            case .value(let number): parts.append(number)
+            case .failed: return nil
+            case .absent: return parts.count >= 2 ? parts.map(String.init).joined(separator: ".") : nil
+            }
         }
         return parts.map(String.init).joined(separator: ".")
     }

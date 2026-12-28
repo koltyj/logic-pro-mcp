@@ -46,7 +46,7 @@ struct SystemDispatcher {
         case "refresh_cache":
             await cache.recordToolAccess()
             return CallTool.Result(
-                content: [.text("State refresh triggered. Cache will be updated on next poll cycle.")],
+                content: [.text("Background transport reads are sped up for a few seconds. Tracks, the Mixer and project info are always read live.")],
                 isError: false
             )
 
@@ -215,7 +215,7 @@ struct SystemDispatcher {
                   permissions       -> {} — macOS permission status
                   dialog_state      -> {}
                   dialog_respond    -> { button: exact title }
-                  refresh_cache     -> {} — Force AX re-poll
+                  refresh_cache     -> {} — Speed up background transport reads
                   help              -> { category: String } — Param docs per category
 
                 Categories: organize, transport, tracks, mixer, midi, edit, navigate, project, system

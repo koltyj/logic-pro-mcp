@@ -15,14 +15,14 @@ struct ServerConfig: Sendable {
     static let mmcDeviceID: UInt8 = 0x7F
 
     // MARK: - State Polling (Accessibility)
-    /// Transport poll interval when actively in use (<5s since last tool call)
+    /// Transport poll interval while in use (<5s since the last call) with Logic in front.
     static let activeTransportPollInterval: TimeInterval = 0.5
-    /// Track/mixer poll interval when actively in use
-    static let activeTrackPollInterval: TimeInterval = 2.0
-    /// Poll interval when lightly active (5-30s idle)
-    static let lightPollInterval: TimeInterval = 2.0
+    /// Poll interval when lightly active (5-30s idle) or while Logic is in the background.
+    static let lightPollInterval: TimeInterval = 5.0
     /// Poll interval when idle (>30s)
-    static let idlePollInterval: TimeInterval = 5.0
+    static let idlePollInterval: TimeInterval = 30.0
+    /// A transport reading older than this is read again when a client asks for it.
+    static let transportFreshness: TimeInterval = 1.0
     /// Seconds of inactivity before switching to light polling
     static let lightIdleThreshold: TimeInterval = 5.0
     /// Seconds of inactivity before switching to idle polling

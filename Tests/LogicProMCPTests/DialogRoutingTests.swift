@@ -31,12 +31,22 @@ final class DialogRoutingTests: XCTestCase {
         XCTAssertNil(keystroke)
     }
 
-    func testAnOpenDialogStillBlocksMIDI() async {
+    /// MIDI never touches Logic's windows, and mmc_stop must work whatever is on screen.
+    func testAnOpenDialogDoesNotBlockMIDI() async {
+        for operation in ["midi.send_note", "midi.send_cc", "mmc.stop"] {
+            let router = ChannelRouter(dialogBlocker: { .dialog("Save changes?") })
+            await router.register(CapturingChannel(id: .coreMIDI, response: .unverified("MIDI sent")))
+            let result = await router.route(operation: operation)
+            XCTAssertEqual(result.message, "MIDI sent", operation)
+        }
+    }
+
+    func testAnOpenDialogStillBlocksCommandsWithAMIDIFallback() async {
         let router = ChannelRouter(dialogBlocker: { .dialog("Save changes?") })
         let midi = CapturingChannel(id: .coreMIDI)
         await router.register(midi)
-        let note = await router.route(operation: "midi.send_note")
-        XCTAssertEqual(note.message, "Save changes?")
+        let result = await router.route(operation: "transport.record")
+        XCTAssertEqual(result.message, "Save changes?")
         let call = await midi.lastCall
         XCTAssertNil(call)
     }

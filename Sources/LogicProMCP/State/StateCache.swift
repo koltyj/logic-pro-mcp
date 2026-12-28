@@ -1,7 +1,7 @@
 import Foundation
 
 /// Thread-safe in-memory cache for Logic Pro project state.
-/// Read by tools for instant response; written by the StatePoller.
+/// Read by tools for instant response; written by live reads and the StatePoller.
 actor StateCache {
     private(set) var transport = TransportState()
     private(set) var tracks: [TrackState] = []
@@ -37,7 +37,7 @@ actor StateCache {
     func getProject() -> ProjectInfo { project }
     func getAutomationMode() -> AutomationMode { automationMode }
 
-    // MARK: - Write access (poller calls these)
+    // MARK: - Write access
 
     func updateTransport(_ state: TransportState) {
         transport = state
@@ -103,6 +103,36 @@ actor StateCache {
     func updateAutomationMode(_ mode: AutomationMode) {
         automationMode = mode
     }
+
+    // MARK: - Commands
+
+    private var runningCommands = 0
+    var isRunningCommand: Bool { runningCommands > 0 }
+
+    /// Run a client's request. Background polling waits until it is done.
+    func runningCommand<T: Sendable>(_ work: @Sendable () async throws -> T) async rethrows -> T {
+        runningCommands += 1
+        defer {
+            runningCommands -= 1
+            recordToolAccess()
+        }
+        return try await work()
+    }
+
+    /// Read the transport with `read` and store it. Returns the raw result.
+    @discardableResult
+    func refreshTransport(_ read: @Sendable () async -> ChannelResult) async -> ChannelResult {
+        let result = await read()
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if case .success(let json) = result,
+           let state = try? decoder.decode(TransportState.self, from: Data(json.utf8)) {
+            transport = state
+        }
+        return result
+    }
+
+    var hasAssignedColors: Bool { !assignedColors.isEmpty }
 
     // MARK: - Tool access tracking
 

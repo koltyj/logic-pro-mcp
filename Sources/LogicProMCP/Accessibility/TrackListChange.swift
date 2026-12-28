@@ -8,7 +8,7 @@ enum TrackListChange: Equatable {
     enum Outcome: Equatable {
         case pending
         case confirmed
-        /// The list fits, but an adjacent track has the same name, so names cannot say which one went.
+        /// The list fits, but it also fits a change to a neighboring track with the same name.
         case sameName(String)
         /// Something else changed; the text says what.
         case other(String)
@@ -29,7 +29,7 @@ enum TrackListChange: Equatable {
                 ? .other(Self.difference(before, after)) : .confirmed
         case .duplicate(let row):
             let added = Self.extraRows(in: after, comparedTo: before)
-            if added.contains(row + 1) { return .confirmed }
+            if added.contains(row + 1) { return added.count == 1 ? .confirmed : .sameName(after[row + 1]) }
             guard let first = added.first else { return .other(Self.difference(before, after)) }
             return .other("added '\(after[first])' at track \(first), not below track \(row) ('\(before[row])')")
         case .delete(let row):

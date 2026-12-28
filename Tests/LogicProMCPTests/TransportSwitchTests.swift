@@ -30,7 +30,7 @@ final class TransportSwitchTests: XCTestCase {
     func testPressThatLogicIgnoresRemainsUnconfirmed() {
         let button = FakeTransportButton(on: false)
         button.ignoresPresses = true
-        guard case .unconfirmed = TransportSwitch.set(true, read: button.read, press: button.press, attempts: 3) else {
+        guard case .unconfirmed = TransportSwitch.set(true, read: button.read, press: button.press, seconds: 0.05) else {
             return XCTFail("a press that changes nothing must not be reported as success")
         }
     }
@@ -55,7 +55,7 @@ final class TransportSwitchTests: XCTestCase {
     func testStateThatChangesAfterADelayIsStillConfirmed() {
         let button = FakeTransportButton(on: false)
         button.lag = 2
-        XCTAssertEqual(TransportSwitch.set(true, read: button.read, press: button.press, attempts: 5), .changed)
+        XCTAssertEqual(TransportSwitch.set(true, read: button.read, press: button.press, seconds: 1), .changed)
     }
 
     func testResultMessages() {
@@ -89,7 +89,7 @@ final class TransportRoutingTests: XCTestCase {
                 let outcome = TransportSwitch.set(target, read: { state }, press: {
                     if accepted { state = nil }
                     return accepted
-                }, settle: {}, attempts: 2)
+                }, settle: {}, seconds: 0.01)
                 let ax = TransportSwitch.result(outcome, what: command, target: target)
                 let router = ChannelRouter()
                 await router.register(CapturingChannel(id: .accessibility, response: ax))

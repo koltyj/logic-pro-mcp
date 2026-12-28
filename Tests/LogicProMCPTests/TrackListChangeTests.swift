@@ -32,12 +32,18 @@ final class TrackListChangeTests: XCTestCase {
 
     func testDuplicateMustAppearBelowItsSource() {
         let duplicate = TrackListChange.duplicate(1)
-        XCTAssertEqual(duplicate.outcome(before: before, after: ["Kick", "Snare", "Snare", "Bass", "Vox"]), .confirmed)
         XCTAssertEqual(duplicate.outcome(before: before, after: ["Kick", "Snare", "Inst 1", "Bass", "Vox"]), .confirmed)
         guard case .other = duplicate.outcome(before: before, after: ["Kick", "Snare", "Bass", "Vox", "Vox"]) else {
             return XCTFail("Vox was duplicated, not Snare")
         }
-        XCTAssertEqual(TrackListChange.duplicate(3).outcome(before: before, after: before + ["Vox"]), .confirmed)
+        XCTAssertEqual(TrackListChange.duplicate(3).outcome(before: before, after: before + ["Inst 1"]), .confirmed)
+    }
+
+    func testADuplicateThatCouldComeFromTheNeighborIsNotConfirmed() {
+        XCTAssertEqual(
+            TrackListChange.duplicate(0).outcome(before: ["Kick", "Snare"], after: ["Kick", "Snare", "Snare"]),
+            .sameName("Snare"), "duplicating Snare gives the same list"
+        )
     }
 
     func testCreatingATrackLeavesTheOthersInPlace() {

@@ -83,19 +83,12 @@ struct ChannelStripReader<Element> {
     }
 }
 
-extension ChannelStripReader where Element == AXUIElement {
+extension ChannelStripReader where Element == AXSnapshot {
     static var live: Self {
         Self(
-            children: { AXHelpers.read($0, kAXChildrenAttribute) },
-            role: { AXHelpers.read($0, kAXRoleAttribute) },
-            label: { element in
-                let description: Reading<String> = AXHelpers.read(element, kAXDescriptionAttribute)
-                switch description {
-                case .value(let text) where !text.isEmpty: return .value(text)
-                case .failed: return .failed
-                default: return AXHelpers.read(element, kAXTitleAttribute)
-                }
-            }
+            children: { $0.isComplete ? .value($0.children) : .failed },
+            role: { $0.isComplete ? $0.role.map(Reading.value) ?? .absent : .failed },
+            label: { $0.isComplete ? $0.label.map(Reading.value) ?? .absent : .failed }
         )
     }
 }

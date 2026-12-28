@@ -43,7 +43,7 @@ actor LogicProServer {
         self.cgEventChannel = CGEventChannel()
         self.appleScriptChannel = AppleScriptChannel()
 
-        self.poller = StatePoller(axChannel: axChannel, cache: cache)
+        self.poller = StatePoller(channel: axChannel, cache: cache)
     }
 
     // MARK: - Tool Registration (9 dispatchers)
@@ -68,6 +68,7 @@ actor LogicProServer {
 
             await cache.recordToolAccess()
 
+            return await cache.runningCommand { () async -> CallTool.Result in
             switch name {
             case "logic_transport":
                 return await TransportDispatcher.handle(
@@ -131,6 +132,7 @@ actor LogicProServer {
                     isError: true
                 )
             }
+            }
         }
     }
 
@@ -145,11 +147,9 @@ actor LogicProServer {
         }
 
         await server.withMethodHandler(ReadResource.self) { params in
-            try await ResourceHandlers.read(
-                uri: params.uri,
-                cache: cache,
-                router: router
-            )
+            try await cache.runningCommand {
+                try await ResourceHandlers.read(uri: params.uri, cache: cache, router: router)
+            }
         }
 
         await server.withMethodHandler(ListResourceTemplates.self) { _ in

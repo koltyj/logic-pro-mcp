@@ -28,10 +28,10 @@ struct ResourceHandlers {
             return try await readTracks(cache: cache, router: router, uri: uri)
 
         case "logic://mixer":
-            return try await readMixer(cache: cache, uri: uri)
+            return try await readMixer(router: router, uri: uri)
 
         case "logic://project/info":
-            return try await readProjectInfo(cache: cache, uri: uri)
+            return try await readProjectInfo(cache: cache, router: router, uri: uri)
 
         case "logic://midi/ports":
             return try await readMIDIPorts(router: router, uri: uri)
@@ -49,8 +49,8 @@ struct ResourceHandlers {
     private static func readTransportState(cache: StateCache, router: ChannelRouter, uri: String) async throws -> ReadResource.Result {
         let state = await cache.getTransport()
         let json: String
-        if state.lastUpdated == .distantPast {
-            let result = await router.route(operation: "transport.get_state")
+        if Date().timeIntervalSince(state.lastUpdated) > ServerConfig.transportFreshness {
+            let result = await cache.refreshTransport { await router.route(operation: "transport.get_state") }
             guard case .success(let measured) = result else {
                 throw MCPError.internalError("Transport has not been read from Logic: \(result.message)")
             }
@@ -76,20 +76,19 @@ struct ResourceHandlers {
         }
     }
 
-    private static func readMixer(cache: StateCache, uri: String) async throws -> ReadResource.Result {
-        let strips = await cache.getChannelStrips()
-        let json = encodeJSON(strips)
-        return ReadResource.Result(
-            contents: [.text(json, uri: uri, mimeType: "application/json")]
-        )
+    private static func readMixer(router: ChannelRouter, uri: String) async throws -> ReadResource.Result {
+        let result = await router.route(operation: "mixer.get_state")
+        guard case .success(let json) = result else { throw MCPError.internalError(result.message) }
+        return .init(contents: [.text(json, uri: uri, mimeType: "application/json")])
     }
 
-    private static func readProjectInfo(cache: StateCache, uri: String) async throws -> ReadResource.Result {
-        let info = await cache.getProject()
-        let json = encodeJSON(info)
-        return ReadResource.Result(
-            contents: [.text(json, uri: uri, mimeType: "application/json")]
-        )
+    private static func readProjectInfo(cache: StateCache, router: ChannelRouter, uri: String) async throws -> ReadResource.Result {
+        let result = await router.route(operation: "project.get_info")
+        guard case .success(let json) = result else { throw MCPError.internalError(result.message) }
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        if let info = try? decoder.decode(ProjectInfo.self, from: Data(json.utf8)) { await cache.updateProject(info) }
+        return .init(contents: [.text(json, uri: uri, mimeType: "application/json")])
     }
 
     private static func readMIDIPorts(router: ChannelRouter, uri: String) async throws -> ReadResource.Result {

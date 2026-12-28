@@ -67,26 +67,41 @@ enum AXLogicProElements {
     /// Record. Logic 12 has only the group.
     static func transportContainers(in window: AXUIElement? = mainWindow()) -> [AXUIElement] {
         guard let window else { return [] }
-        let containers = [
-            AXHelpers.findChild(of: window, role: kAXGroupRole, description: AXLabels.controlBar),
-            AXHelpers.findChild(of: window, role: kAXToolbarRole),
-        ].compactMap { $0 }
+        let children = AXHelpers.getChildren(window)
+        var containers: [AXUIElement] = []
+        var toolbar: AXUIElement?
+        for child in children {
+            switch AXHelpers.getRole(child) {
+            case kAXGroupRole where containers.isEmpty && AXLabels.controlBar.matches(AXHelpers.getDescription(child)):
+                containers.append(child)
+            case kAXToolbarRole: toolbar = toolbar ?? child
+            default: break
+            }
+        }
+        if let toolbar { containers.append(toolbar) }
         if !containers.isEmpty { return containers }
-        let legacy = PaneSearch.first(
-            in: AXHelpers.getChildren(window), limitPerPane: 30, children: AXHelpers.getChildren
-        ) {
-            AXHelpers.getRole($0) == kAXGroupRole && AXHelpers.getIdentifier($0) == "Transport"
+        let legacy = AXReadBudget.search {
+            PaneSearch.first(in: children, limitPerPane: 30, children: AXHelpers.getChildren) { element in
+                let role = AXHelpers.getRole(element)
+                if role == kAXGroupRole, AXHelpers.getIdentifier(element) == "Transport" { return .found }
+                return role.map(TrackListSearch<AXUIElement>.contentRoles.contains) == true ? .skip : .lookInside
+            }
         }
         return legacy.map { [$0] } ?? []
     }
 
-    /// The container that holds Play, or the first one when Play is hidden.
-    static func getTransportBar() -> AXUIElement? {
-        let containers = transportContainers()
-        let isPlay = isControl(AXLabels.play, role: kAXCheckBoxRole)
-        return containers.first {
-            AXHelpers.findDescendant(of: $0, maxDepth: transportSearchDepth, where: isPlay) != nil
+    /// The container that holds Play, or the first one when Play is hidden, with all its controls.
+    static func transportBar() -> AXSnapshot? {
+        let containers = transportContainers().map { AXSnapshot.read($0, depth: transportSearchDepth) }
+        return containers.first { container in
+            container.descendants(role: kAXCheckBoxRole).contains {
+                AXLabels.play.matches($0.label) || $0.identifier == "controlBar/playButton"
+            }
         } ?? containers.first
+    }
+
+    static func getTransportBar() -> AXUIElement? {
+        transportBar()?.element
     }
 
     private static func searchTransport(
@@ -162,6 +177,10 @@ enum AXLogicProElements {
     }
 
     static func dialogScan() -> DialogScan {
+        AXReadBudget.search(scanDialogs) ?? .unreadable
+    }
+
+    private static func scanDialogs() -> DialogScan {
         guard let app = appRoot() else { return ProcessUtils.isLogicProRunning ? .unreadable : .clear }
         guard let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) else { return .unreadable }
         for window in windows {
@@ -226,8 +245,7 @@ enum AXLogicProElements {
             let others = windows.filter { !CFEqual($0, list) && isProjectWindow($0) }
             return project.owns(
                 title: AXHelpers.getTitle(list), document: documentURL(of: list),
-                noOtherProject: project.document != nil && !others.isEmpty
-                    && others.allSatisfy { documentURL(of: $0) == project.document }
+                otherDocuments: others.map(documentURL)
             )
         }
         if owned.count == 1 { return .found(owned[0]) }
@@ -239,26 +257,11 @@ enum AXLogicProElements {
     /// Find the track header area containing individual track rows.
     static func getTrackHeaders(in window: AXUIElement? = mainWindow()) -> AXUIElement? {
         guard let window else { return nil }
-        let panes = AXHelpers.getChildren(window)
-        // The header sits in the pane it is named after ("Tracks header" in "Tracks"), so look there first.
-        let tracks = panes.filter { pane in
-            guard let name = AXHelpers.getDescription(pane), !name.isEmpty else { return false }
-            return AXLabels.tracksHeader.variants.contains { $0.hasPrefix(name) }
-        }
-        // Older Logic versions: a list or scroll area with an identifier, or else an outline.
-        var outline: AXUIElement?
-        let area = PaneSearch.first(in: tracks + panes, children: AXHelpers.getChildren) { element in
-            switch AXHelpers.getRole(element) {
-            case kAXGroupRole: return AXLabels.tracksHeader.matches(AXHelpers.getDescription(element))
-            case kAXListRole: return AXHelpers.getIdentifier(element) == "Track Headers"
-            case kAXScrollAreaRole: return AXHelpers.getIdentifier(element) == "Tracks"
-            case kAXOutlineRole:
-                outline = outline ?? element
-                return false
-            default: return false
-            }
-        }
-        return area ?? outline
+        let search = TrackListSearch(
+            children: AXHelpers.getChildren, role: AXHelpers.getRole,
+            description: AXHelpers.getDescription, identifier: AXHelpers.getIdentifier
+        )
+        return AXReadBudget.search { search.find(in: AXHelpers.getChildren(window)) }
     }
 
     /// Find a track header at a specific index (0-based).
@@ -269,10 +272,11 @@ enum AXLogicProElements {
         return rows[index]
     }
 
-    /// Enumerate all track header rows.
-    static func allTrackHeaders() -> [AXUIElement] {
-        guard let headers = getTrackHeaders() else { return [] }
-        return AXHelpers.getChildren(headers)
+    /// Every track header row with its controls, or nil when the track list was not found.
+    static func trackRows(in window: AXUIElement? = mainWindow()) -> [AXSnapshot]? {
+        getTrackHeaders(in: window).map {
+            AXSnapshot.read($0, depth: AXValueExtractors.headerDepth + 1).children
+        }
     }
 
     // MARK: - Mixer
@@ -311,6 +315,9 @@ enum AXLogicProElements {
         static let eq = AXLabels.eq
     }
 
+    /// How deep a channel strip's controls go.
+    static let stripDepth = 4
+
     static func stripName(_ strip: AXUIElement) -> String? {
         AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
             .flatMap { AXHelpers.getValue($0) as? String }
@@ -324,7 +331,7 @@ enum AXLogicProElements {
         role: String,
         description: AXLabel
     ) -> AXUIElement? {
-        AXHelpers.findDescendant(of: strip, role: role, description: description, maxDepth: 4)
+        AXHelpers.findDescendant(of: strip, role: role, description: description, maxDepth: stripDepth)
     }
 
     // MARK: - Plugin slots
@@ -337,6 +344,7 @@ enum AXLogicProElements {
         /// strip (e.g. "RX 10 Repa"), and AX exposes only the displayed text.
         let name: String
         let bypassCheckbox: AXUIElement
+        let isBypassed: Bool?
     }
 
     enum PluginSlots {
@@ -346,14 +354,14 @@ enum AXLogicProElements {
     }
 
     /// Loaded insert plugins on a strip, top to bottom as shown on screen.
-    static func pluginSlots(in strip: AXUIElement) -> PluginSlots {
+    static func pluginSlots(in strip: AXSnapshot) -> PluginSlots {
         switch ChannelStripReader.live.inserts(of: strip) {
         case .unreadable: return .unreadable
         case .hidden(let count): return .hidden(count)
         case .loaded(let inserts):
-            var placed: [(name: String, y: Double, box: AXUIElement)] = []
+            var placed: [(name: String, y: Double, box: AXSnapshot)] = []
             for insert in inserts {
-                guard let point = AXHelpers.getPosition(insert.slot) else { return .unreadable }
+                guard let point = AXHelpers.getPosition(insert.slot.element) else { return .unreadable }
                 placed.append((insert.name, Double(point.y), insert.bypass))
             }
             // AX child order runs bottom-up in Logic Pro 12; screen order is what users see.
@@ -361,7 +369,10 @@ enum AXLogicProElements {
                 .sorted { ($0.element.y, $0.offset) < ($1.element.y, $1.offset) }
                 .map(\.element)
             return .loaded(ordered.enumerated().map {
-                PluginSlot(index: $0.offset, name: $0.element.name, bypassCheckbox: $0.element.box)
+                PluginSlot(
+                    index: $0.offset, name: $0.element.name, bypassCheckbox: $0.element.box.element,
+                    isBypassed: AXValueExtractors.toggleState($0.element.box.value)
+                )
             })
         }
     }

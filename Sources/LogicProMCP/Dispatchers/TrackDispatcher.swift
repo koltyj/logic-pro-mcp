@@ -18,8 +18,11 @@ struct TrackDispatcher {
                 return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
             }
             if let name = params["name"]?.stringValue {
-                // Find track by name in cache
-                let tracks = await cache.getTracks()
+                let tracks: [TrackState]
+                switch await refreshTracks(router: router, cache: cache) {
+                case .success(let fresh): tracks = fresh
+                case .failure(let message): return error(message)
+                }
                 if let track = tracks.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
                     let result = await router.route(
                         operation: "track.select",
@@ -66,6 +69,8 @@ struct TrackDispatcher {
             case .success(let value): name = value
             case .failure(let message): return error(message)
             }
+            // Colors are remembered by name, so only they need the old one.
+            if await cache.hasAssignedColors { await refreshTracks(router: router, cache: cache) }
             let oldName = await cache.getTrack(at: index)?.name
             let result = await router.route(
                 operation: "track.rename",

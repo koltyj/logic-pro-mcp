@@ -163,8 +163,11 @@ actor CGEventChannel: Channel {
                 let stopped = await AXHelpers.poll(seconds: 2) {
                     AXLogicProElements.transportIsActive(in: stopWindow) == false ? true : nil
                 }
-                return stopped == true ? .success("Playback stopped")
-                    : .terminal("Stop sent, but Logic has not confirmed playback stopped")
+                if stopped == true { return .success("Playback stopped") }
+                // Nil means the Control Bar hides Play or Record, so there is nothing to confirm with.
+                guard AXLogicProElements.transportIsActive(in: stopWindow) == nil else {
+                    return .terminal("Stop sent, but Logic has not confirmed playback stopped")
+                }
             }
             return .unverified("Keyboard shortcut posted for \(operation); Logic outcome is not verified")
         } else {

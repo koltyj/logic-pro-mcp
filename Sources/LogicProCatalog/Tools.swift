@@ -252,7 +252,7 @@ public enum LogicProTools {
         description: """
             Check that the Logic Pro server can reach Logic, and get help: health (which control \
             channels work, cache age, whether Logic is running), permissions (macOS Accessibility \
-            and Automation status), refresh_cache (marks the server active so its background reads of Logic speed up; it does not wait for a read), help (full param \
+            and Automation status), refresh_cache (speeds up background transport reads for a few seconds; everything else is always read live), help (full param \
             docs for one tool). dialog_state reads a prompt. dialog_respond presses its named button. Call health or permissions first when other tools fail.
             """,
         inputSchema: schema(

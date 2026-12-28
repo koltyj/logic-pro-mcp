@@ -9,21 +9,20 @@ struct NavigateDispatcher {
         cache: StateCache
     ) async -> CallTool.Result {
         switch command {
-        case "get_markers", "goto_marker":
-            let listed = await router.route(operation: "nav.get_markers")
-            if command == "get_markers" || !listed.isSuccess {
-                return CallTool.Result(content: [.text(listed.message)], isError: !listed.isSuccess)
+        case "get_markers":
+            let result = await router.route(operation: "nav.get_markers")
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
+        case "goto_marker":
+            var target: [String: String] = [:]
+            if let index = params["index"]?.intValue {
+                target["index"] = String(index)
+            } else if let name = params["name"]?.stringValue {
+                target["name"] = name
+            } else {
+                return CallTool.Result(content: [.text("goto_marker requires index or name")], isError: true)
             }
-            guard let markers = try? JSONDecoder().decode([MarkerState].self, from: Data(listed.message.utf8)) else {
-                return CallTool.Result(content: [.text("Cannot read the Marker List")], isError: true)
-            }
-            let matches = markers.filter { marker in
-                if let index = params["index"]?.intValue { return marker.id == index }
-                return params["name"]?.stringValue.map { marker.name.caseInsensitiveCompare($0) == .orderedSame } == true
-            }
-            guard matches.count == 1 else { return CallTool.Result(content: [.text("Specify a unique marker name or index")], isError: true) }
-            let result = await router.route(operation: "transport.goto_position",
-                                            params: ["position": matches[0].position.replacingOccurrences(of: " ", with: ".")])
+            let result = await router.route(operation: "nav.goto_marker", params: target)
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "create_marker":

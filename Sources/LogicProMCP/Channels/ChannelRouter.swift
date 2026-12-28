@@ -105,7 +105,7 @@ actor ChannelRouter {
 
         // Navigation — keyboard primary, AX menu fallback
         "nav.goto_bar":               [.cgEvent, .accessibility],
-        "nav.goto_marker":            [.cgEvent, .accessibility],
+        "nav.goto_marker":            [.accessibility],
         "nav.create_marker":          [.accessibility],
         "nav.delete_marker":          [.cgEvent, .accessibility],
         "nav.rename_marker":          [.accessibility],
@@ -220,8 +220,8 @@ actor ChannelRouter {
 
         var unreadable: String?
         let needsWindow = operation == "nav.get_markers" || !operation.contains(".get_")
-        if needsWindow, !operation.hasPrefix("dialog."), operation != "plugin.list",
-           operation != "midi.list_ports", operation != "project.bounce_export",
+        if needsWindow, chain.contains(where: \.usesLogicUI), !operation.hasPrefix("dialog."),
+           operation != "plugin.list", operation != "project.bounce_export",
            let block = dialogBlocker?() {
             switch block {
             case .dialog(let reason): return .error(reason)
@@ -230,7 +230,7 @@ actor ChannelRouter {
         }
 
         var errors: [String] = []
-        if let unreadable, chain.contains(where: \.usesLogicUI) { errors.append(unreadable) }
+        if let unreadable { errors.append(unreadable) }
 
         for channelID in chain where unreadable == nil || !channelID.usesLogicUI {
             guard let channel = channels[channelID] else {

@@ -4,23 +4,33 @@ import XCTest
 final class ProjectIdentityTests: XCTestCase {
     private func url(_ name: String) -> URL { URL(fileURLWithPath: "/Music/\(name).logicx") }
 
+    private func song() throws -> ProjectIdentity {
+        try XCTUnwrap(ProjectIdentity(title: "Song - Tracks", document: url("Song")))
+    }
+
     func testAnotherProjectsMarkerListIsNeverOurs() throws {
-        let song = try XCTUnwrap(ProjectIdentity(title: "Song - Tracks", document: url("Song")))
         for title in ["Song 2 - Marker List", "Song - Old - Marker List", "Marker List", nil] {
-            XCTAssertFalse(song.owns(title: title, document: nil, noOtherProject: false), title ?? "no title")
+            XCTAssertFalse(try song().owns(title: title, document: nil, otherDocuments: [url("Other")]), title ?? "no title")
         }
         XCTAssertFalse(
-            song.owns(title: "Song - Marker List", document: URL(fileURLWithPath: "/Old/Song.logicx"), noOtherProject: true),
+            try song().owns(title: "Song - Marker List", document: URL(fileURLWithPath: "/Old/Song.logicx"), otherDocuments: []),
             "a project with the same name in another folder"
         )
     }
 
+    func testATitleIsNotEnoughWhenAnotherOpenProjectHasTheSameName() throws {
+        let twin = URL(fileURLWithPath: "/Old/Song.logicx")
+        XCTAssertFalse(try song().owns(title: "Song - Marker List", document: nil, otherDocuments: [url("Song"), twin]))
+        XCTAssertTrue(try song().owns(title: "Song - Marker List", document: url("Song"), otherDocuments: [url("Song"), twin]))
+    }
+
     func testOurMarkerListIsFoundByDocumentTitleOrBecauseNothingElseIsOpen() throws {
-        let song = try XCTUnwrap(ProjectIdentity(title: "Song - Tracks", document: url("Song")))
-        XCTAssertTrue(song.owns(title: "x", document: url("Song"), noOtherProject: false))
-        XCTAssertTrue(song.owns(title: "Song - Marker List", document: nil, noOtherProject: false))
-        XCTAssertTrue(song.owns(title: "Song - 標記列表", document: nil, noOtherProject: false), "localized view name")
-        XCTAssertTrue(song.owns(title: "Marker List", document: nil, noOtherProject: true))
+        let open = [url("Song"), url("Other")]
+        XCTAssertTrue(try song().owns(title: "x", document: url("Song"), otherDocuments: open))
+        XCTAssertTrue(try song().owns(title: "Song - Marker List", document: nil, otherDocuments: open))
+        XCTAssertTrue(try song().owns(title: "Song - 標記列表", document: nil, otherDocuments: open), "localized view name")
+        XCTAssertTrue(try song().owns(title: "Marker List", document: nil, otherDocuments: [url("Song")]))
+        XCTAssertFalse(try song().owns(title: "Marker List", document: nil, otherDocuments: [url("Song"), nil]))
     }
 
     func testAnUnidentifiableProjectIsRefused() {

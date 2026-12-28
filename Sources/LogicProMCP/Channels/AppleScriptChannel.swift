@@ -5,6 +5,19 @@ import Foundation
 /// AppleScript is slow and modal, so it is used only when no better channel exists.
 actor AppleScriptChannel: Channel {
     let id: ChannelID = .appleScript
+    private let permission: @Sendable () -> PermissionChecker.AutomationStatus
+    private let requestPermission: @Sendable () -> Void
+
+    init(
+        permission: @escaping @Sendable () -> PermissionChecker.AutomationStatus = { PermissionChecker.checkAutomation() },
+        requestPermission: @escaping @Sendable () -> Void = {
+            // The answer can take as long as the person does, so nothing waits for it.
+            Thread.detachNewThread { _ = PermissionChecker.checkAutomation(promptIfNeeded: true) }
+        }
+    ) {
+        self.permission = permission
+        self.requestPermission = requestPermission
+    }
 
     func start() async throws {
         Log.info("AppleScript channel started", subsystem: "appleScript")
@@ -60,6 +73,18 @@ actor AppleScriptChannel: Channel {
     // MARK: - Script execution
 
     private func runScript(_ source: String) async -> ChannelResult {
+        // Sending the script without permission would hold every queued command until someone
+        // answers macOS's prompt.
+        switch permission() {
+        case .notYetRequested:
+            requestPermission()
+            return .error("macOS has not allowed this app to control Logic Pro yet, so nothing was sent. "
+                + "It should now be asking on screen. Choose Allow, then try again.")
+        case .denied:
+            return .error("macOS blocks this app from controlling Logic Pro. Allow it under System Settings > "
+                + "Privacy & Security > Automation, then try again.")
+        case .granted, .targetNotRunning, .unknown: break
+        }
         // NSAppleScript must run on the main thread-ish context, but within
         // an actor we are already serialized. The actual execution is synchronous.
         var errorDict: NSDictionary?

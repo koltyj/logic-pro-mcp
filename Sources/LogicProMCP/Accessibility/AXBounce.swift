@@ -107,6 +107,11 @@ struct BounceRequest: Equatable, Sendable {
         guard let rawDir = params["directory"], !rawDir.isEmpty else {
             return .failure(.init("'directory' is required"))
         }
+        // The file system stops reading a path at a NUL, so the export could land on another file.
+        for (key, text) in [("directory", rawDir), ("filename", params["filename"] ?? "")]
+        where text.unicodeScalars.contains(where: { $0.properties.generalCategory == .control }) {
+            return .failure(.init("'\(key)' must not contain control characters"))
+        }
         let directory = (rawDir as NSString).expandingTildeInPath
         guard directory.hasPrefix("/") else {
             return .failure(.init("'directory' must be an absolute path"))
@@ -280,8 +285,9 @@ enum AXBounce {
         }
         let staged = request.staged()
         var saved = false
+        var otherFolder: String?
         do {
-            try await choose(directory: staged.directory, in: panel)
+            otherFolder = try await choose(directory: staged.directory, in: panel)
             guard let nameField = AXHelpers.findDescendant(
                 of: panel, identifier: "saveAsNameTextField", maxDepth: 6
             ) else { throw BounceError("cannot find the file name field") }
@@ -308,6 +314,10 @@ enum AXBounce {
                 throw error
             }
             let reason = (error as? BounceError)?.message ?? (error is CancellationError ? "cancelled" : "\(error)")
+            if let otherFolder, staged.stagedFiles().isEmpty {
+                let name = (staged.outputPath as NSString).lastPathComponent
+                throw BounceError("\(reason). Logic's save panel showed the folder as '\(otherFolder)', so the export may be there, named \(name)")
+            }
             throw BounceError("\(reason). " + staged.discardStaged(
                 stillRendering: isRendering(staged, app: app, projectPath: projectPath)
             ))
@@ -339,10 +349,19 @@ enum AXBounce {
 
     // MARK: - Dialog
 
+    /// The focused window, unless it is a project window: this runs every 100 ms while a dialog
+    /// opens, and a project window holds the whole Browser, track area and Mixer.
+    private static func focusedDialog(_ app: AXUIElement) -> AXUIElement? {
+        guard let window: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute),
+              AXHelpers.getSubrole(window) != kAXStandardWindowSubrole || AXLogicProElements.documentURL(of: window) == nil
+        else { return nil }
+        return window
+    }
+
     /// The focused window when it is the Bounce dialog: the one with a table of
     /// destination checkboxes identified "enable".
     static func bounceDialog(_ app: AXUIElement) -> AXUIElement? {
-        guard let window: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute) else { return nil }
+        guard let window = focusedDialog(app) else { return nil }
         let hasDestinations = AXHelpers.findDescendant(
             of: window, role: kAXCheckBoxRole, identifier: "enable", maxDepth: 6
         ) != nil
@@ -446,14 +465,16 @@ enum AXBounce {
     // MARK: - Save panel
 
     static func savePanel(_ app: AXUIElement) -> AXUIElement? {
-        guard let window: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute) else { return nil }
+        guard let window = focusedDialog(app) else { return nil }
         if AXHelpers.getIdentifier(window) == "save-panel" { return window }
-        return AXHelpers.findDescendant(of: window, identifier: "saveAsNameTextField", maxDepth: 6) != nil
-            ? window : nil
+        return AXHelpers.findDescendant(
+            of: window, role: kAXTextFieldRole, identifier: "saveAsNameTextField", maxDepth: 6
+        ) != nil ? window : nil
     }
 
     /// Point the save panel at `directory` with the standard Go To Folder sheet (Cmd+Shift+G).
-    static func choose(directory: String, in panel: AXUIElement) async throws {
+    /// Returns the folder name the panel shows when it is not the expected one.
+    static func choose(directory: String, in panel: AXUIElement) async throws -> String? {
         guard ProcessUtils.isLogicProFrontmost || ProcessUtils.activateLogicPro() else {
             throw BounceError("cannot bring Logic Pro to the front")
         }
@@ -485,8 +506,10 @@ enum AXBounce {
             // read back above, and only a file in `directory` counts as the result.
             if shown != expected && shown != plain {
                 Log.warn("Save panel shows \"\(shown)\"; expected \(directory)", subsystem: "ax")
+                return shown
             }
         }
+        return nil
     }
 
     static func cancel(_ panel: AXUIElement) {

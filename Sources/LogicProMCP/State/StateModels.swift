@@ -117,9 +117,11 @@ struct ProjectInfo: Sendable, Codable {
     var name: String = ""
     var sampleRate: Int = 44100
     var bitDepth: Int = 24
-    var tempo: Double = 120.0
+    /// Nil when Logic shows no tempo.
+    var tempo: Double?
     var timeSignature: String = "4/4"
-    var trackCount: Int = 0
+    /// Nil when the track list was not found.
+    var trackCount: Int?
     var filePath: String?
     var lastUpdated: Date = .distantPast
 }

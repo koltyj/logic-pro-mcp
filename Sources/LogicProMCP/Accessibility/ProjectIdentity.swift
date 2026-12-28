@@ -17,11 +17,16 @@ struct ProjectIdentity: Equatable {
         }
     }
 
-    /// Whether a window of this project could have this title and document. `noOtherProject` is
-    /// true when every other project window open in Logic belongs to this project.
-    func owns(title: String?, document other: URL?, noOtherProject: Bool) -> Bool {
+    /// Whether a window with this title and document belongs to this project, given the documents
+    /// of Logic's other project windows (nil for one without a document).
+    func owns(title: String?, document other: URL?, otherDocuments: [URL?]) -> Bool {
         if let document, let other { return document == other }
-        if noOtherProject { return true }
+        if document != nil, !otherDocuments.isEmpty, otherDocuments.allSatisfy({ $0 == document }) { return true }
+        let sharesName = otherDocuments.contains { other in
+            guard let other else { return false }
+            return other != document && other.deletingPathExtension().lastPathComponent == name
+        }
+        guard !sharesName else { return false }
         guard let title, title.hasPrefix(name + " - ") else { return false }
         return !title.dropFirst(name.count + 3).contains(" - ")
     }
