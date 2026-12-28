@@ -24,7 +24,9 @@ logic_organize({params: {dry_run: true}})     # show the plan, change nothing
 2. **Colors.** Gives each group its own Logic palette color.
 3. **Stacks.** Puts every group (except other) with 2 or more loose tracks into a named track stack ("Drums", "Vocals"...). Folder stacks by default, summing stacks with `stack_kind: "summing"`.
 
-You can fix anything it gets wrong in the same call, inside `params`: `names: {"3": "Kick In"}`, `categories: {"7": "fx"}`, `colors: {"drums": 2}`, or switch a step off with `rename: false`, `color: false` or `stack: false`. If a step fails, it stops and reports what it already did.
+You can fix anything it gets wrong in the same call, inside `params`: `names: {"3": "Kick In"}`, `categories: {"7": "fx"}`, `colors: {"drums": 2}`, or switch a step off with `rename: false`, `color: false` or `stack: false`. If a step fails, the report lists completed and skipped steps and the visible tracks when available. Changes already made stay in the project.
+
+A preview leaves stacks open. Applying the plan closes them first, which hides their members and changes track indices. If any stacks are open, run `logic_organize({params: {rename: false, color: false, stack: false}})` to close them and get the new indices before using `names` or `categories`.
 
 ### What's supported
 
@@ -46,11 +48,11 @@ Notes on how these work:
 - **Adding to or removing from a stack** works by ungrouping the folder stack and stacking the new set of tracks again, because Logic has no "move into stack" command.
 - **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them, because ungrouping a summing stack deletes its channel strip and plugins.
 - **One command at a time.** Track and organize calls queue behind each other, so two calls sent at once can't act on each other's selection.
-- **Stack membership** comes from Logic's track numbers. A closed stack hides its tracks, so they show up as the numbers it skips. `stack_add`, `stack_remove` and `logic_organize` close open stacks first.
-- **Tested in Logic Pro 13.** Every command here was run against a real Logic 13 project. Other versions may name their menus or dialogs differently. If something doesn't match, the command stops and says what it couldn't find, without changing anything else.
+- **Stack membership** comes from Logic's track numbers. A closed stack hides its tracks, so they show up as the numbers it skips. `stack_add` and `stack_remove` close open stacks first. `logic_organize` also closes them when applying a plan without index overrides.
+- **Tested in Logic Pro 13.** The track color and stack commands in this table were exercised on a real Logic 13 project. Menu and dialog names can differ across versions.
 - **Show the Mixer.** Logic 13 only accepts track selection from the Mixer, so keep the Mixer open in the main window (press X in Logic). If selection still fails, select the tracks yourself and pass `use_selection: true`.
 - **Logic comes to the front.** Logic greys out its color and stack commands while it's in the background, so these commands bring it forward. Picking a color and opening or closing a stack use a real mouse click, because Logic ignores Accessibility presses on those controls. The pointer goes back where it was.
-- **Close Logic's dialogs first.** Starting the server adds MIDI ports, and Logic answers with a "Number of MIDI ports changed" alert that blocks every command until you close it.
+- **Close Logic's dialogs first.** The first MIDI command creates virtual ports. If Logic asks about a port change, use `logic_system dialog_state` to read the prompt and `dialog_respond` with the exact button title to answer it.
 
 ### Compared with other ways to organize Logic
 
@@ -59,10 +61,10 @@ Notes on how these work:
 | **This server** | Yes | Yes, by category | Folder and summing | Yes |
 | EasyColor | No | Yes, by name or stack | No | No |
 | Logic 13 Assistant | Yes | Yes | Yes | No (Apple Creator Studio only) |
-| MongLong0214/logic-pro-mcp | Yes | No | No | Yes |
+| MongLong0214/logic-pro-mcp | Yes | On a saved copy only | Folder and summing | Yes |
 | rosasynthesiz/logic-pro-mcp | Yes | Yes | No | Yes |
 
-Checked against each tool's own docs in December 2026.
+Checked against each tool's own docs in December 2026. The MongLong0214/logic-pro-mcp row uses its v3.23.2 docs and code.
 
 ## How It Works
 
@@ -89,25 +91,25 @@ Each command routes through the fastest available channel, with automatic fallba
 | Tool | Commands | Examples |
 |------|----------|----------|
 | `logic_organize` | Rename, color and stack the whole session | `logic_organize({params: {dry_run: true}})` |
-| `logic_tracks` | select, create_audio, rename, **set_color**, **create_stack**, **flatten_stack**, **stack_add**, **stack_remove**, mute, solo, arm... | `logic_tracks("set_color", {indices: [2], color: 5})` |
+| `logic_tracks` | select, create_audio, rename, **set_color**, **create_stack**, **flatten_stack**, **stack_add**, **stack_remove**, mute, solo, arm, input_monitoring... | `logic_tracks("set_color", {indices: [2], color: 5})` |
 | `logic_transport` | play, stop, record, set_tempo, goto_position... | `logic_transport("set_tempo", {tempo: 140})` |
-| `logic_mixer` | set_volume, set_pan, set_master_volume | `logic_mixer("set_volume", {track: 0, value: 0.8})` |
+| `logic_mixer` | set_volume, set_pan, set_master_volume, list_plugins, bypass_plugin | `logic_mixer("set_volume", {track: 0, value: 0.8})` |
 | `logic_midi` | send_note, send_cc, send_chord, mmc_play... | `logic_midi("send_note", {note: 60, velocity: 100, channel: 1, duration_ms: 500})` |
 | `logic_edit` | undo, redo, cut, copy, paste, quantize, split... | `logic_edit("quantize", {value: "1/16"})` |
-| `logic_navigate` | toggle_view, zoom_to_fit, create_marker | `logic_navigate("toggle_view", {view: "mixer"})` |
-| `logic_project` | new, open, save, save_as, close, launch, quit | `logic_project("open", {path: "/path/to/song.logicx"})` |
-| `logic_system` | health, permissions, refresh_cache, help | `logic_system("help", {category: "transport"})` |
+| `logic_navigate` | toggle_view, zoom_to_fit, create_marker, get_markers, goto_marker | `logic_navigate("toggle_view", {view: "mixer"})` |
+| `logic_project` | new, open, save, save_as, close, bounce, launch, quit | `logic_project("open", {path: "/path/to/song.logicx"})` |
+| `logic_system` | health, permissions, refresh_cache, help, dialog_state, dialog_respond | `logic_system("help", {category: "transport"})` |
 
 ### Resources (7 URIs — zero context cost)
 
 | URI | Description | Refresh |
 |-----|-------------|---------|
-| `logic://transport/state` | Playing/recording/tempo/position/cycle | 500ms |
-| `logic://tracks` | All tracks: mute/solo/arm, color, stack membership | 2s |
-| `logic://tracks/{index}` | Single track detail | 2s |
-| `logic://mixer` | All channel strips: volume, pan, plugins | 2s |
-| `logic://project/info` | Project name, sample rate, time sig | 5s |
-| `logic://midi/ports` | Available MIDI ports | 10s |
+| `logic://transport/state` | Playing/recording/tempo/position/cycle | at most 1s old |
+| `logic://tracks` | All tracks: mute/solo/arm, color, stack membership | read live |
+| `logic://tracks/{index}` | Single track detail | read live |
+| `logic://mixer` | All channel strips: volume, pan, plugins | read live, needs the Mixer open |
+| `logic://project/info` | Project name, tempo, time signature, track count; sample rate as saved | read live |
+| `logic://midi/ports` | Available MIDI ports | read live |
 | `logic://system/health` | Channel status, cache, permissions | on-demand |
 
 ## Installation
@@ -178,6 +180,36 @@ Check permission status:
 LogicProMCP --check-permissions
 ```
 
+Ask macOS to show its consent dialogs for the app you run this from:
+
+```bash
+LogicProMCP --request-permissions
+```
+
+The Automation pane has no "add" button — an entry appears there only after an
+app has actually attempted an Apple Event. `--check-permissions` queries TCC
+without prompting, so on a fresh machine it reports `NOT GRANTED (not yet
+requested)` indefinitely. `--request-permissions` triggers the real request,
+launching Logic Pro first if needed.
+
+Two caveats:
+
+- TCC attributes the request to the **responsible process**. Running it in Terminal grants
+  Terminal, not an MCP client that starts the server itself. If the client has its own
+  terminal, run the command there. `logic_system("permissions")` reports what has been
+  granted; it never asks for anything.
+- With only Claude Desktop, there is no terminal to run it in. Add `LogicProMCP` itself under
+  Accessibility (`logic_system("permissions")` shows its path). Only `save_as` and `quit` need
+  Automation: call `logic_project("save_as", ...)` once with Logic open, choose Allow when macOS
+  asks, then call it again. That last step has not been tested with the one-click bundle yet.
+- Rebuilding changes the binary's cdhash, which invalidates grants keyed to it.
+
+If a request was previously denied, macOS will not ask again until it is reset:
+
+```bash
+tccutil reset AppleEvents <host-bundle-id>   # e.g. com.apple.Terminal
+```
+
 ## Usage
 
 Once registered, ask your AI assistant naturally:
@@ -200,19 +232,24 @@ For full command reference: `logic_system("help", {category: "all"})`
 
 | Channel | Latency | Used For |
 |---------|---------|----------|
-| **CoreMIDI** | <1ms | Transport (MMC), note/CC/sysex sending |
+| **CoreMIDI** | <1ms | Note/CC/sysex sending, MMC commands |
 | **Accessibility** | ~15ms | State reading, UI button clicks, slider values |
-| **CGEvent** | <2ms | Keyboard shortcuts (postToPid, no focus needed) |
+| **CGEvent** | <2ms | Keyboard shortcuts with Logic Pro frontmost |
 | **AppleScript** | ~200ms | App lifecycle only (launch, quit, open file) |
-| **OSC** | <1ms | Mixer control (requires Logic Pro OSC setup) |
+| **OSC** | <1ms | No command uses it: Logic cannot confirm an OSC write |
 
 ### State Cache
 
-Background Accessibility polling with adaptive intervals:
+Only the transport is read in the background. Tracks, the Mixer and project info are read when
+a client asks, because in a large session they take thousands of Accessibility calls:
 
-- **Active** (tool used <5s ago): 500ms transport, 2s tracks/mixer
-- **Light** (5-30s idle): 2s all
-- **Idle** (>30s): 5s all, near-zero CPU
+- **Active** (used <5s ago, Logic in front): every 500ms
+- **Light** (5-30s idle, or Logic in the background): every 5s
+- **Idle** (>30s): every 30s
+
+Polling pauses while a command runs. If the last transport reading is over a second old, a
+client gets a new one. If Logic stops answering, a read gives up at the first 2-second timeout
+and says so.
 
 ### Context Efficiency
 
@@ -228,13 +265,67 @@ Same 100+ operations. 90% less context.
 Logic Pro does not expose a programmatic API. This server works within macOS platform constraints:
 
 - UI element paths may change between Logic Pro versions
+- Keyboard transport uses Logic's factory numeric keypad assignments for Play, Stop, and Pause. Keep these assignments when customizing key commands.
 - Some deep state (automation curves, region MIDI data) is not exposed via Accessibility
-- AX element labels may be localized on non-English macOS
+- AX element labels are localized; built-in spellings cover English and Traditional Chinese (see [Localization](#localization)). Commands that use Logic's menus (creating, deleting, renaming and coloring tracks, stacks, markers, new, save and close) need Logic in English
+- Deleting and duplicating refuse track stacks, because the tracks inside would go along
+- The playhead position includes division and tick only when Logic's display shows them
+- Plugin names come from the channel strip as displayed, so long names are truncated (e.g. `RX 10 Repa`), and inserts are only readable while the strip's insert area is visible
 - Plugin parameter control is limited to what's visible in the UI
-- OSC channel requires manual Logic Pro Control Surface setup
+- Setting volume or pan and reading or bypassing inserts need the Mixer open in the main window (press X) and a track name no other track shares, so a write cannot land on the wrong strip
+- Undo and redo use the Edit menu in English and Cmd+Z / Shift+Cmd+Z in other languages, where they cannot be confirmed
+- Recording needs the Record button in the Control Bar, and tempo and count-in need the Control Bar to be visible
 - Track color is write-only from Logic's side; see the notes under "What's supported"
 
 This is the ceiling for Logic Pro automation given Apple's constraints.
+
+### Bouncing
+
+`logic_project("bounce", {...})` with a `directory` and `filename` runs the whole
+Bounce flow and returns once the file is written:
+
+```
+logic_project("bounce", {
+  directory: "~/Music/Bounces",   // must exist
+  filename: "mix",                // ".wav" is added for you
+  file_type: "wav",               // wav | aiff | caf (default wav)
+  bit_depth: 24,                  // 16 | 24 | 32 (float); omit to keep Logic's setting
+  sample_rate: 48000,             // omit to keep Logic's setting
+  overwrite: false,
+  timeout_seconds: 600
+})
+→ {"path": "/Users/you/Music/Bounces/mix.wav", "bytes": 83361392, "duration_seconds": 289.449, "sample_rate": 48000, "bit_depth": 24, "note": "..."}
+```
+
+It writes exactly one PCM file (other destinations such as MP3 are switched off),
+bounces the range Logic would use (the cycle range when Cycle is on), and drives
+the dialog by role, identifier and value rather than by localized text. It sets Format
+to Interleaved in English. In other
+languages, set Format to Interleaved in the Bounce dialog once, because Split writes one
+file per channel.
+
+Logic writes to a temporary name first. The server moves it to yours only after checking
+that it is audio of the requested type, sample rate and bit depth, so a failed bounce never
+replaces an existing file. It can't compare the length with the project's bounce range, so
+check `duration_seconds`. If a bounce is cancelled or times out, the temporary file is
+deleted, or named in the error while Logic may still be writing it. Without parameters, `bounce` just opens the dialog as before.
+
+### Localization
+
+Logic Pro localizes most AX descriptions, so the server matches every known
+spelling of each label (`Sources/LogicProMCP/Accessibility/AXLabels.swift`).
+English and Traditional Chinese are built in. To add a language:
+
+1. Run `swift Scripts/ax-dump.swift 8` with Logic Pro open (add `--focused`
+   to dump an open dialog) and note the descriptions Logic shows.
+2. Add them to `AXLabels.swift` and open a PR, or, without rebuilding, point
+   `LOGIC_PRO_MCP_AX_LABELS` at a JSON file of extra spellings:
+
+```json
+{ "mute": ["Stumm"], "mixer": ["Mixer"], "bypass": ["Bypass"] }
+```
+
+The keys are the label keys in `AXLabels.swift`.
 
 ## Changelog
 
@@ -254,6 +345,9 @@ swift test
 
 # Check permissions without starting server
 .build/debug/LogicProMCP --check-permissions
+
+# Request permissions (shows the macOS consent dialogs)
+.build/debug/LogicProMCP --request-permissions
 ```
 
 ### Project Structure
@@ -268,7 +362,7 @@ Sources/LogicProMCP/
   Accessibility/             # AX API wrappers
   MIDI/                      # CoreMIDI engine + MMC
   OSC/                       # UDP client/server
-  State/                     # Cache + adaptive poller
+  State/                     # Cache + transport poller
   Utilities/                 # Logging, permissions, process utils
 ```
 

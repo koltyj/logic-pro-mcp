@@ -27,22 +27,6 @@ actor OSCChannel: Channel {
         switch operation {
         // MARK: - Mixer
 
-        case "mixer.set_volume":
-            guard let track = params["track"].flatMap(Int.init),
-                  let volume = params["value"].flatMap(Float.init) else {
-                return .error("set_volume requires 'track' (int) and 'value' (float 0.0-1.0)")
-            }
-            let msg = OSCMessage(address: "/track/\(track)/volume", arguments: [.float(volume)])
-            return await send(msg, description: "Set track \(track) volume to \(volume)")
-
-        case "mixer.set_pan":
-            guard let track = params["track"].flatMap(Int.init),
-                  let pan = params["value"].flatMap(Float.init) else {
-                return .error("set_pan requires 'track' (int) and 'value' (float -1.0 to 1.0)")
-            }
-            let msg = OSCMessage(address: "/track/\(track)/pan", arguments: [.float(pan)])
-            return await send(msg, description: "Set track \(track) pan to \(pan)")
-
         case "mixer.set_mute":
             guard let track = params["track"].flatMap(Int.init) else {
                 return .error("set_mute requires 'track' (int)")
@@ -69,13 +53,6 @@ actor OSCChannel: Channel {
             return await send(msg, description: "Set track \(track) send \(sendIndex) level to \(level)")
 
         // MARK: - Transport
-
-        case "transport.set_tempo":
-            guard let tempo = params["bpm"].flatMap(Float.init) else {
-                return .error("set_tempo requires 'bpm' (float)")
-            }
-            let msg = OSCMessage(address: "/tempo", arguments: [.float(tempo)])
-            return await send(msg, description: "Set tempo to \(tempo) BPM")
 
         case "transport.play":
             let msg = OSCMessage(address: "/play", arguments: [.int(1)])
@@ -137,10 +114,15 @@ actor OSCChannel: Channel {
 
     // MARK: - Private
 
+    /// Send one OSC message.
+    ///
+    /// OSC here is UDP, and Logic Pro only listens at all once the user has
+    /// added a control surface pointing at this port. A datagram sent into a
+    /// port nobody is bound to still "succeeds", so this reports .unverified.
     private func send(_ message: OSCMessage, description: String) async -> ChannelResult {
         do {
             try await client.send(message: message)
-            return .success(description)
+            return .unverified("\(description) (sent via OSC; Logic delivery is not verified)")
         } catch {
             Log.error("OSC send failed: \(error)", subsystem: "osc")
             return .error("OSC send failed: \(error.localizedDescription)")

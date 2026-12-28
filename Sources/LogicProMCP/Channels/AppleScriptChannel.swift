@@ -1,10 +1,23 @@
 import Foundation
 
 /// Channel that controls Logic Pro via AppleScript.
-/// Very narrow scope: app lifecycle operations only (new, open, close project).
+/// Very narrow scope: app lifecycle operations and legacy transport commands.
 /// AppleScript is slow and modal, so it is used only when no better channel exists.
 actor AppleScriptChannel: Channel {
     let id: ChannelID = .appleScript
+    private let permission: @Sendable () -> PermissionChecker.AutomationStatus
+    private let requestPermission: @Sendable () -> Void
+
+    init(
+        permission: @escaping @Sendable () -> PermissionChecker.AutomationStatus = { PermissionChecker.checkAutomation() },
+        requestPermission: @escaping @Sendable () -> Void = {
+            // The answer can take as long as the person does, so nothing waits for it.
+            Thread.detachNewThread { _ = PermissionChecker.checkAutomation(promptIfNeeded: true) }
+        }
+    ) {
+        self.permission = permission
+        self.requestPermission = requestPermission
+    }
 
     func start() async throws {
         Log.info("AppleScript channel started", subsystem: "appleScript")
@@ -16,9 +29,6 @@ actor AppleScriptChannel: Channel {
 
     func execute(operation: String, params: [String: String]) async -> ChannelResult {
         switch operation {
-        case "project.new":
-            return await runScript(newProjectScript())
-
         case "project.open":
             guard let path = params["path"] else {
                 return .error("Missing 'path' parameter for project.open")
@@ -63,10 +73,23 @@ actor AppleScriptChannel: Channel {
     // MARK: - Script execution
 
     private func runScript(_ source: String) async -> ChannelResult {
+        // Sending the script without permission would hold every queued command until someone
+        // answers macOS's prompt.
+        switch permission() {
+        case .notYetRequested:
+            requestPermission()
+            return .error("macOS has not allowed this app to control Logic Pro yet, so nothing was sent. "
+                + "It should now be asking on screen. Choose Allow, then try again.")
+        case .denied:
+            return .error("macOS blocks this app from controlling Logic Pro. Allow it under System Settings > "
+                + "Privacy & Security > Automation, then try again.")
+        case .granted, .targetNotRunning, .unknown: break
+        }
         // NSAppleScript must run on the main thread-ish context, but within
         // an actor we are already serialized. The actual execution is synchronous.
         var errorDict: NSDictionary?
-        let script = NSAppleScript(source: source)
+        // Logic answers no Apple Events while a dialog is open; without a limit a script blocks for minutes.
+        let script = NSAppleScript(source: "with timeout of 5 seconds\n\(source)\nend timeout")
         let result = script?.executeAndReturnError(&errorDict)
 
         if let error = errorDict {
@@ -81,20 +104,6 @@ actor AppleScriptChannel: Channel {
     }
 
     // MARK: - Script templates
-
-    private func newProjectScript() -> String {
-        """
-        tell \(ProcessUtils.logicProAppleScriptTarget)
-            activate
-            delay 0.5
-        end tell
-        tell application "System Events"
-            tell (\(ProcessUtils.logicProSystemEventsProcessTarget))
-                click menu item "New..." of menu "File" of menu bar 1
-            end tell
-        end tell
-        """
-    }
 
     private func openProjectScript(path: String) -> String {
         let escaped = escapeAppleScriptString(path)

@@ -1,4 +1,3 @@
-import ApplicationServices
 import Foundation
 import MCP
 
@@ -69,47 +68,12 @@ struct OrganizeDispatcher {
         CallTool.Result(content: [.text(text: message, annotations: nil, _meta: nil)], isError: true)
     }
 
-    enum ProjectStatus {
-        case current, changed, unreadable, notRunning, notTrusted
-    }
-
-    private static func projectCheck() -> () async -> ProjectStatus {
-        var original: AXUIElement?
-        var identity: String?
-        var useTitle = false
-        return {
-            guard let window = AXLogicProElements.mainWindow() else {
-                if !ProcessUtils.isLogicProRunning { return .notRunning }
-                if !PermissionChecker.checkAccessibility() { return .notTrusted }
-                return .unreadable
-            }
-            if let original, !CFEqual(original, window) { return .changed }
-            let document: String? = AXHelpers.getAttribute(window, kAXDocumentAttribute)
-            if original == nil { useTitle = document == nil }
-            guard let value = useTitle ? AXHelpers.getTitle(window) : document, !value.isEmpty else {
-                return .unreadable
-            }
-            if let identity, value != identity { return .changed }
-            original = window
-            identity = value
-            return .current
-        }
-    }
-
     static func handle(
         params: [String: Value],
         router: ChannelRouter,
         cache: StateCache,
-        projectStatus: () async -> ProjectStatus = projectCheck(),
-        hasOpenStacks: () -> Bool? = {
-            let headers = AXLogicProElements.allTrackHeaders()
-            guard !headers.isEmpty else { return nil }
-            for arrow in headers.compactMap(AXValueExtractors.stackArrow) {
-                guard let value = AXHelpers.getValue(arrow) as? NSNumber else { return nil }
-                if value.intValue != 0 { return true }
-            }
-            return false
-        }
+        readProject: () async -> Result<ProjectWindow, ProjectWindow.Failure> = ProjectWindow.read,
+        hasOpenStacks: () -> Bool? = AccessibilityChannel.hasOpenStacks
     ) async -> CallTool.Result {
         let options: Options
         switch parse(params) {
@@ -117,29 +81,27 @@ struct OrganizeDispatcher {
         case .failure(let message): return error("\(message)\nNothing changed.")
         }
 
-        func projectError() async -> String? {
-            for attempt in 0...2 {
-                if attempt > 0 {
-                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return "Cancelled" }
-                }
-                switch await projectStatus() {
-                case .current: return nil
-                case .changed: return "The project changed. Stopped to protect the other project."
-                case .notRunning: return "Logic Pro is not running."
-                case .notTrusted: return "Accessibility access is not granted. Enable it in System Settings > Privacy & Security > Accessibility."
-                case .unreadable: continue
-                }
+        let original: ProjectWindow
+        do { original = try await ProjectWindow.checked(using: readProject) }
+        catch { return self.error("\(error.rawValue)\nNothing changed.") }
+        await cache.noteProject(original.project.cacheKey)
+        return await ProjectWindow.$target.withValue(original) {
+            await run(options, router: router, cache: cache, hasOpenStacks: hasOpenStacks) {
+                await ProjectWindow.writeError(using: readProject)
             }
-            return "Could not read the Logic Pro project window. Make sure a project is open."
         }
+    }
 
+    private static func run(
+        _ options: Options, router: ChannelRouter, cache: StateCache,
+        hasOpenStacks: () -> Bool?, projectError: () async -> String?
+    ) async -> CallTool.Result {
         var closedExisting = false
         func beforePlan(_ reason: String) -> CallTool.Result {
             let state = closedExisting ? "Requested stack closure. No rename, color or stack creation attempted." : "Nothing changed."
             return error("\(reason)\n\(state)")
         }
 
-        if let reason = await projectError() { return beforePlan(reason) }
         let indexed = !options.names.isEmpty || !options.categories.isEmpty
         let unreadable = "Could not read the track headers or stack controls."
         guard let open = hasOpenStacks() else { return beforePlan(unreadable) }
@@ -266,7 +228,7 @@ struct OrganizeDispatcher {
                 if let reason = await projectError() { return interrupted(reason) }
                 if case .success(let rows) = await TrackDispatcher.refreshTracks(router: router, cache: cache),
                    rows.indices.contains(stackIndex), rows[stackIndex].isStack, rows[stackIndex].name == step.name {
-                    await cache.recordAssignedColor(step.color, forTrackNamed: step.name)
+                    await cache.recordAssignedColor(step.color, forTrackAt: stackIndex)
                 }
             }
         }

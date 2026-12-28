@@ -163,15 +163,15 @@ final class MixerStripTargetTests: XCTestCase {
 
     func testMasterFallbackIsChosenOnlyAtTheStart() throws {
         let strips = ["Audio 1", "Master", "Stereo Out"]
-        let target = try XCTUnwrap(MixerStripTarget.master(descriptions: strips))
+        let target = try XCTUnwrap(MixerStripTarget.master(names: strips))
         XCTAssertEqual(target.resolve(in: strips, name: { $0 }), "Master")
         let outputOnly = ["Audio 1", "Stereo Out"]
         XCTAssertNil(target.resolve(in: outputOnly, name: { $0 }))
         let reordered = ["Audio 1", "Stereo Out", "Master"]
         XCTAssertNil(target.resolve(in: reordered, name: { $0 }))
-        XCTAssertEqual(MixerStripTarget.master(descriptions: outputOnly)?.name, "Stereo Out")
-        XCTAssertNil(MixerStripTarget.master(descriptions: strips + ["MASTER"]))
-        XCTAssertNil(MixerStripTarget.master(descriptions: ["Audio 1", "Aux 1"]))
-        XCTAssertEqual(MixerStripTarget.master(descriptions: ["Master Bus", " stereo out\n", "MASTER"])?.index, 2)
+        XCTAssertEqual(MixerStripTarget.master(names: outputOnly)?.name, "Stereo Out")
+        XCTAssertNil(MixerStripTarget.master(names: strips + ["MASTER"]))
+        XCTAssertNil(MixerStripTarget.master(names: ["Audio 1", "Aux 1"]))
+        XCTAssertEqual(MixerStripTarget.master(names: ["Master Bus", " stereo out\n", "MASTER"])?.index, 2)
     }
 }

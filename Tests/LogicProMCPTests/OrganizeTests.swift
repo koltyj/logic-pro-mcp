@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import MCP
 import XCTest
@@ -507,6 +508,38 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertEqual(create?.params, ["indices": "0,1", "kind": "folder", "name": "Drums"])
     }
 
+    /// Nothing follows the last stack, so no gap in the numbers shows how many tracks it holds.
+    func testStackRemoveWorksOnTheLastFolderStack() async {
+        var toms = numbered(1, "Toms", 2)
+        toms.isStack = true
+        let open = [numbered(0, "Kick", 1), toms, numbered(2, "Tom 1", 3), numbered(3, "Tom 2", 4), numbered(4, "Tom 3", 5)]
+        let closed = [numbered(0, "Kick", 1), toms]
+        let flat = [numbered(0, "Kick", 1), numbered(1, "Tom 1", 2), numbered(2, "Tom 2", 3), numbered(3, "Tom 3", 4)]
+        let channel = FakeLogicChannel(tracks: flat, script: [open, closed, flat])
+        let (router, cache) = await setUp(channel)
+        let result = await TrackDispatcher.handle(
+            command: "stack_remove", params: ["stack": .int(1), "indices": .array([.int(3)])], router: router, cache: cache
+        )
+        XCTAssertFalse(result.isError == true, text(result))
+        let create = await channel.calls.last
+        XCTAssertEqual(create?.params, ["indices": "1,3", "kind": "folder", "name": "Toms"], "Tom 2 leaves, the others stay")
+    }
+
+    func testStackAddKeepsEveryTrackOfAClosedLastStack() async {
+        var toms = numbered(1, "Toms", 2)
+        toms.isStack = true
+        let closed = [numbered(0, "Kick", 1), toms]
+        let flat = [numbered(0, "Kick", 1), numbered(1, "Tom 1", 2), numbered(2, "Tom 2", 3)]
+        let channel = FakeLogicChannel(tracks: flat, script: [closed, closed, flat])
+        let (router, cache) = await setUp(channel)
+        let result = await TrackDispatcher.handle(
+            command: "stack_add", params: ["stack": .int(1), "indices": .array([.int(0)])], router: router, cache: cache
+        )
+        XCTAssertFalse(result.isError == true, text(result))
+        let create = await channel.calls.last
+        XCTAssertEqual(create?.params["indices"], "0,1,2")
+    }
+
     func testStackAddRefusesSummingStacksBeforeFlattening() async {
         var drums = numbered(0, "Drums", 1)
         drums.isStack = true
@@ -550,9 +583,8 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let synths = SessionOrganizer.Category.synths.defaultColor
         let drums = SessionOrganizer.Category.drums.defaultColor
         XCTAssertEqual(tracks.map(\.color), [synths, drums])
-        let colors = await cache.assignedColors
-        XCTAssertEqual(colors, ["Pad": synths, "Drums": drums, "Kick": drums, "Snare": drums],
-                       "The closed stack and its hidden members retain their assigned colors under their final names")
+        let reopened = await cache.updateTracks(tracks + [track(2, "Kick"), track(3, "Snare")])
+        XCTAssertEqual(reopened.map(\.color), [synths, drums, drums, drums])
         let colored = await channel.calls.filter { $0.operation == "track.set_color" }.map { $0.params["indices"] }
         XCTAssertFalse(colored.contains("1"), "the new stack row is never clicked; Logic gives it its first track's color")
     }
@@ -576,10 +608,12 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let result = await organize(params: [:], router: router, cache: cache)
 
         XCTAssertFalse(result.isError == true, text(result))
-        let mutations = await channel.calls.map(\.operation).filter { $0 != "track.get_tracks" }
+        let mutations = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
         XCTAssertEqual(mutations, [
             "track.rename", "track.set_color", "track.set_color", "track.create_stack", "track.close_stacks",
         ], "a new stack inherits its first track's color")
+        let destinations = await channel.writeProjects
+        XCTAssertEqual(destinations, Array(repeating: "Original", count: mutations.count))
         let create = await channel.calls.first { $0.operation == "track.create_stack" }
         XCTAssertEqual(create?.params, ["indices": "0,1", "kind": "folder", "name": "Drums"])
     }
@@ -607,10 +641,32 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let second = await organize(params: [:], router: router, cache: cache)
         XCTAssertFalse(second.isError == true, text(second))
         let calls = await channel.calls.dropFirst(start).map(\.operation)
-        XCTAssertEqual(calls.filter { !["track.close_stacks", "track.get_tracks"].contains($0) }, Array(repeating: "track.set_color", count: 3))
+        XCTAssertEqual(calls.filter { !$0.contains(".get_") }, Array(repeating: "track.set_color", count: 3))
         let visible = await cache.getTracks()
         XCTAssertEqual(visible.map(\.name), created.map(\.name))
         XCTAssertEqual(visible.map(\.color), created.map(\.color))
+    }
+
+    func testWritesRequireTheOriginalWindowAndDocument() async {
+        let window = AXUIElementCreateSystemWide()
+        let saved = ProjectIdentity(title: nil, document: URL(fileURLWithPath: "/A/Song.logicx"))!
+        let original = ProjectWindow(window: window, project: saved)
+        let other = ProjectIdentity(title: nil, document: URL(fileURLWithPath: "/B/Song.logicx"))!
+        await ProjectWindow.$target.withValue(original) {
+            for changed in [ProjectWindow(window: window, project: other),
+                            ProjectWindow(window: AXUIElementCreateApplication(getpid()), project: saved)] {
+                let failure = await ProjectWindow.writeError { .success(changed) }
+                XCTAssertEqual(failure, ProjectWindow.Failure.changed.rawValue)
+            }
+            var attempts = 0
+            let failure = await ProjectWindow.writeError {
+                attempts += 1
+                return .success(attempts == 1 ? testWindow("Song") : original)
+            }
+            XCTAssertNil(failure)
+            XCTAssertEqual(attempts, 2)
+        }
+        XCTAssertNil(ProjectWindow.target)
     }
 
     func testProjectSwitchStopsBeforeEachWrite() async {
@@ -619,12 +675,12 @@ final class TrackOrganizeDispatchTests: XCTestCase {
             let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Snare.wav")])
             let (router, cache) = await setUp(channel)
             let result = await organize(params: [:], router: router, cache: cache) {
-                let calls = await channel.calls.map(\.operation)
+                let calls = await channel.calls.map(\.operation).filter { $0 != "project.get_identity" }
                 if limit == 3 { return calls.suffix(2) == ["track.get_tracks", "track.get_tracks"] ? .changed : .current }
                 if limit == 4 { return calls.suffix(2) == ["track.create_stack", "track.get_tracks"] ? .changed : .current }
-                return calls.filter { $0 != "track.get_tracks" }.count < limit ? .current : .changed
+                return calls.filter { !$0.contains(".get_") }.count < limit ? .current : .changed
             }
-            let actual = await channel.calls.map(\.operation).filter { $0 != "track.get_tracks" }
+            let actual = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
             XCTAssertEqual(actual, Array(writes.prefix(limit)), "Switch before \(writes[limit])")
             XCTAssertTrue(result.isError == true && text(result).contains("project changed"), text(result))
             XCTAssertTrue(text(result).contains("renamed track 0 to Kick"), text(result))
@@ -633,7 +689,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
     }
 
     func testProjectReadErrorsAndSwitchBeforeClosing() async {
-        let cases: [(OrganizeDispatcher.ProjectStatus, String, Int)] = [
+        let cases: [(ProjectStatus, String, Int)] = [
             (.notRunning, "Logic Pro is not running", 1), (.notTrusted, "Accessibility", 1),
             (.unreadable, "Could not read", 3), (.changed, "project changed", 2),
         ]
@@ -667,7 +723,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         }
         XCTAssertTrue(missed)
         XCTAssertFalse(result.isError == true, text(result))
-        let writes = await channel.calls.map(\.operation).filter { $0 != "track.get_tracks" }
+        let writes = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
         XCTAssertEqual(writes, ["track.rename", "track.set_color"])
     }
 
@@ -726,9 +782,10 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let channel = FakeLogicChannel(tracks: [drums, track(1, "Vox.wav")])
         let (router, cache) = await setUp(channel)
         var open = true
+        let original = testWindow()
         let result = await OrganizeDispatcher.handle(
             params: ["rename": .bool(false), "color": .bool(false), "stack": .bool(false)],
-            router: router, cache: cache, projectStatus: { .current },
+            router: router, cache: cache, readProject: { .success(original) },
             hasOpenStacks: { defer { open = false }; return open }
         )
         XCTAssertFalse(result.isError == true, text(result))
@@ -797,9 +854,26 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         }
     }
 
+    private enum ProjectStatus {
+        case current, changed, unreadable, notRunning, notTrusted
+    }
+
+    private func testWindow(_ name: String = "Original") -> ProjectWindow {
+        ProjectWindow(window: AXUIElementCreateSystemWide(), project: ProjectIdentity(title: "\(name) - Tracks", document: nil)!)
+    }
+
     private func organize(params: [String: Value], router: ChannelRouter, cache: StateCache,
-                          open: Bool = false, status: () async -> OrganizeDispatcher.ProjectStatus = { .current }) async -> CallTool.Result {
-        await OrganizeDispatcher.handle(params: params, router: router, cache: cache, projectStatus: status, hasOpenStacks: { open })
+                          open: Bool = false, status: () async -> ProjectStatus = { .current }) async -> CallTool.Result {
+        let original = testWindow()
+        return await OrganizeDispatcher.handle(params: params, router: router, cache: cache, readProject: {
+            switch await status() {
+            case .current: return .success(original)
+            case .changed: return .success(testWindow("Another"))
+            case .notRunning: return .failure(.notRunning)
+            case .notTrusted: return .failure(.notTrusted)
+            case .unreadable: return .failure(.unreadable)
+            }
+        }, hasOpenStacks: { open })
     }
 
     private func setUp(_ channel: FakeLogicChannel) async -> (ChannelRouter, StateCache) {
@@ -837,6 +911,7 @@ private actor FakeLogicChannel: Channel {
     nonisolated let id: ChannelID = .accessibility
     private(set) var calls: [(operation: String, params: [String: String])] = []
     private var tracks: [TrackState]
+    private(set) var writeProjects: [String] = []
     private var openMembers = Set<String>()
     private let stackKind: String
     private let failing: String?
@@ -872,8 +947,10 @@ private actor FakeLogicChannel: Channel {
 
     func execute(operation: String, params: [String: String]) async -> ChannelResult {
         calls.append((operation, params))
+        if !operation.contains(".get_"), let target = ProjectWindow.target { writeProjects.append(target.project.cacheKey) }
         if operation == failing { return .error("\(operation) failed") }
         switch operation {
+        case "project.get_identity": return .success("Original")
         case "track.get_tracks":
             if failReadback && calls.contains(where: { $0.operation == failing }) { return .error("Read failed") }
             let data = try! JSONEncoder().encode(script.isEmpty ? tracks : script.removeFirst())

@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -26,43 +27,128 @@ actor AccessibilityChannel: Channel {
         Log.info("Accessibility channel stopped", subsystem: "ax")
     }
 
+    /// Reads of many elements, with the seconds each may take in total.
+    private static let readLimits: [String: Double] = [
+        "transport.get_state": 3, "project.get_info": 5, "project.get_identity": 3, "track.get_tracks": 20, "track.get_selected": 20,
+        "track.get_stack_kind": 20, "mixer.get_state": 30, "mixer.get_channel_strip": 10, "plugin.list": 20,
+    ]
+
     func execute(operation: String, params: [String: String]) async -> ChannelResult {
+        if let limit = Self.readLimits[operation], ProcessUtils.isLogicProRunning {
+            switch AXReadBudget.run(seconds: limit, { read(operation, params: params) }) {
+            case .success(let result): return result
+            case .failure(let exhausted): return .error(exhausted.message)
+            }
+        }
+        if ProjectWindow.target == nil,
+           ["track.rename", "track.set_color", "track.create_stack", "track.close_stacks"].contains(operation) {
+            let original: ProjectWindow
+            do { original = try await ProjectWindow.checked() }
+            catch { return .error(error.rawValue) }
+            return await ProjectWindow.$target.withValue(original) {
+                await perform(operation: operation, params: params)
+            }
+        }
+        return await perform(operation: operation, params: params)
+    }
+
+    private func read(_ operation: String, params: [String: String]) -> ChannelResult {
+        switch operation {
+        case "transport.get_state": getTransportState()
+        case "project.get_info": getProjectInfo()
+        case "project.get_identity": getProjectIdentity()
+        case "track.get_tracks": getTracks()
+        case "track.get_selected": getSelectedTrack()
+        case "track.get_stack_kind": getStackKind(params: params)
+        case "mixer.get_state": getMixerState()
+        case "mixer.get_channel_strip": getChannelStrip(params: params)
+        case "plugin.list": listPlugins(params: params)
+        default: .error("Unsupported AX read: \(operation)")
+        }
+    }
+
+    private func perform(operation: String, params: [String: String]) async -> ChannelResult {
+        if operation == "project.open" {
+            guard PermissionChecker.checkAccessibility(), let path = params["path"],
+                  let bundle = ProcessUtils.installedLogicProBundleID(),
+                  let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundle) else {
+                return .error("Opening a project requires Logic Pro and Accessibility permission")
+            }
+            let target = URL(fileURLWithPath: path).standardizedFileURL
+            let running = ProcessUtils.isLogicProRunning
+            let opened = await Bounded.wait(seconds: 30) { done in
+                NSWorkspace.shared.open([target], withApplicationAt: app, configuration: .init()) { _, error in
+                    done(error?.localizedDescription ?? "")
+                }
+            }
+            guard let failure = opened else {
+                return .terminal("macOS did not answer within 30 seconds, so \(path) may still open. Check Logic before retrying.")
+            }
+            guard failure.isEmpty else { return .terminal("Could not open \(path): \(failure)") }
+            let result = await AXHelpers.poll(seconds: running ? 15 : 45) { () -> ChannelResult? in
+                if Self.activeProject()?.path == target.resolvingSymlinksInPath().path { return .success("Opened \(path)") }
+                if case .open(let dialog) = AXLogicProElements.dialogScan() {
+                    return .terminal("Opening \(path) needs a response: \(AXLogicProElements.describeDialog(dialog))")
+                }
+                return nil
+            }
+            return result ?? .terminal("Logic has not confirmed it opened \(path)")
+        }
         guard ProcessUtils.isLogicProRunning else {
             return .error("Logic Pro is not running")
         }
 
         switch operation {
-        // MARK: - Transport reads
-        case "transport.get_state":
-            return getTransportState()
-
         // MARK: - Transport mutations
         case "transport.toggle_cycle":
-            return toggleTransportButton(named: "Cycle")
+            return setTransport("Cycle", what: "Cycle", to: nil)
         case "transport.toggle_metronome":
-            return toggleTransportButton(named: "Metronome")
+            let click = AXLogicProElements.findTransportButton(named: "Metronome Click") != nil
+            return setTransport(click ? "Metronome Click" : "Metronome", what: "Metronome", to: nil)
+        case "transport.toggle_count_in":
+            return setTransport("Count In", what: "Count In", to: nil)
+        case "transport.goto_position":
+            guard let position = params["position"] else { return .error("Specify a position") }
+            return await movePlayhead(to: position)
+
         case "transport.set_tempo":
             return setTempo(params: params)
         case "transport.play":
-            return setTransport(button: "Play", what: "Playback")
+            return setTransport("Play", what: "Playback", to: true)
         case "transport.record":
-            return setTransport(button: "Record", what: "Recording")
+            return setTransport("Record", what: "Recording", to: true)
         case "transport.stop":
-            return setTransport(button: "Stop", what: "Playback")
+            return setTransport("Stop", what: "Playback", to: false)
 
-        // MARK: - Track reads
-        case "track.get_tracks":
-            return getTracks()
-        case "track.get_selected":
-            return getSelectedTrack()
+        // MARK: - Views
+        case "view.toggle_mixer":
+            return setTransport("Mixer", what: "Mixer", to: nil)
+        case "view.toggle_inspector":
+            return setTransport("Inspector", what: "Inspector", to: nil)
+        case "view.toggle_library":
+            return setTransport("Library", what: "Library", to: nil)
 
         // MARK: - Track mutations
+        case "track.create_audio":
+            return await changeTracks(.create, menuPath: ["Track", "New Audio Track"])
+        case "track.create_instrument":
+            return await changeTracks(.create, menuPath: ["Track", "New Software Instrument Track"])
+        case "track.create_external_midi":
+            return await changeTracks(.create, menuPath: ["Track", "New External MIDI Track"])
+        case "track.duplicate":
+            guard let index = params["index"].flatMap(Int.init) else { return .error("Missing or invalid 'index' parameter") }
+            return await changeTracks(.duplicate(index), menuPath: ["Track", "Other", "New Track With Duplicate Settings"])
+        case "track.delete":
+            guard let index = params["index"].flatMap(Int.init) else { return .error("Missing or invalid 'index' parameter") }
+            return await changeTracks(.delete(index), menuPath: ["Track", "Delete Track"])
         case "track.select":
             return await selectTrack(params: params)
         case "track.set_mute":
             return await setTrackToggle(params: params, button: "Mute", stateKey: "muted")
         case "track.set_solo":
             return await setTrackToggle(params: params, button: "Solo", stateKey: "soloed")
+        case "track.set_input_monitoring":
+            return await setTrackToggle(params: params, button: "Input Monitoring", stateKey: "enabled")
         case "track.set_arm":
             return await setTrackToggle(params: params, button: "Record", stateKey: "armed")
         case "track.rename":
@@ -73,16 +159,8 @@ actor AccessibilityChannel: Channel {
             return await createTrackStack(params: params)
         case "track.flatten_stack":
             return await flattenTrackStack(params: params)
-        case "track.get_stack_kind":
-            return await getStackKind(params: params)
         case "track.close_stacks":
             return await closeStacks()
-
-        // MARK: - Mixer reads
-        case "mixer.get_state":
-            return getMixerState()
-        case "mixer.get_channel_strip":
-            return getChannelStrip(params: params)
 
         // MARK: - Mixer mutations
         case "mixer.set_volume":
@@ -101,14 +179,142 @@ actor AccessibilityChannel: Channel {
             return .error("Strip reset not yet implemented via AX")
 
         // MARK: - Navigation
+        case "nav.create_marker":
+            guard let project = AXLogicProElements.mainWindow().flatMap(AXLogicProElements.projectIdentity) else {
+                return .error("Cannot identify the active project")
+            }
+            let before: [MarkerState]
+            switch await readMarkers(of: project) {
+            case .success(let markers): before = markers
+            case .failure(let failure): return .error(failure.message)
+            }
+            guard let item = AXLogicProElements.menuItem(path: ["Navigate", "Create Marker"]) else {
+                return .error("Cannot find Navigate > Create Marker")
+            }
+            guard AXLogicProElements.mainWindow().flatMap(AXLogicProElements.projectIdentity) == project else {
+                return .error("Logic's active project changed, so no marker was created")
+            }
+            AXHelpers.performAction(item, kAXPressAction)
+            guard case .success(let after) = await readMarkers(of: project, expecting: before.count + 1) else {
+                return .terminal("Logic did not confirm one new marker")
+            }
+            let positions = Set(before.map(\.position))
+            let added = after.filter { !positions.contains($0.position) }
+            if added.count == 1 { return encodeResult(added[0]) }
+            return .success("Logic confirmed one new marker. Read get_markers for its position.")
+
         case "nav.get_markers":
-            return .error("Marker reading not yet implemented via AX")
+            guard let project = AXLogicProElements.mainWindow().flatMap(AXLogicProElements.projectIdentity) else {
+                return .error("Cannot identify the active project")
+            }
+            switch await readMarkers(of: project) {
+            case .success(let markers): return encodeResult(markers)
+            case .failure(let failure): return .error(failure.message)
+            }
+        case "nav.goto_marker":
+            guard let project = AXLogicProElements.mainWindow().flatMap(AXLogicProElements.projectIdentity) else {
+                return .error("Cannot identify the active project")
+            }
+            let markers: [MarkerState]
+            switch await readMarkers(of: project) {
+            case .success(let read): markers = read
+            case .failure(let failure): return .error(failure.message)
+            }
+            let matches = markers.filter { marker in
+                params["index"].map { Int($0) == marker.id }
+                    ?? (params["name"].map { marker.name.caseInsensitiveCompare($0) == .orderedSame } == true)
+            }
+            guard matches.count == 1 else { return .error("Specify a unique marker name or index") }
+            guard AXLogicProElements.mainWindow().flatMap(AXLogicProElements.projectIdentity) == project else {
+                return .error("Logic's active project changed, so the playhead was not moved")
+            }
+            return await movePlayhead(to: matches[0].position.replacingOccurrences(of: " ", with: "."))
+
         case "nav.rename_marker":
             return .error("Marker renaming not yet implemented via AX")
 
         // MARK: - Project
-        case "project.get_info":
-            return getProjectInfo()
+        case "dialog.state", "dialog.respond":
+            switch AXLogicProElements.dialogScan() {
+            case .unreadable: return .error("Cannot inspect Logic's dialogs")
+            case .clear: return operation == "dialog.state" ? .success("No dialog open") : .error("No dialog open")
+            case .open(let dialog):
+                if operation == "dialog.state" { return .success(AXLogicProElements.describeDialog(dialog)) }
+                guard let title = params["button"], !title.isEmpty else { return .error("Specify the button title") }
+                let matches = AXHelpers.findAllDescendants(of: dialog, role: kAXButtonRole, maxDepth: 5)
+                    .filter { AXHelpers.getTitle($0) == title }
+                guard matches.count == 1 else { return .error("No unique button named \(title) on this dialog") }
+                AXHelpers.performAction(matches[0], kAXPressAction)
+                let closed = await AXHelpers.poll(seconds: 2) { () -> Bool? in
+                    switch AXLogicProElements.dialogScan() {
+                    case .clear: return true
+                    case .open(let next) where !CFEqual(dialog, next): return true
+                    default: return nil
+                    }
+                }
+                return closed == true ? .success("Answered \(title)") : .terminal("Could not confirm the dialog closed")
+            }
+        case "project.new":
+            guard await ProcessUtils.ensureLogicFrontmost(),
+                  let item = ["New", "New…", "New..."].lazy.compactMap({
+                      AXLogicProElements.menuItem(path: ["File", $0])
+                  }).first else {
+                return .error("Could not choose File > New in Logic")
+            }
+            guard let app = AXLogicProElements.appRoot(),
+                  let previous: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) else {
+                return .error("Cannot read Logic's open windows")
+            }
+            guard AXHelpers.performAction(item, kAXPressAction) else {
+                return .error("Logic did not accept File > New")
+            }
+            return await AXHelpers.poll(seconds: 5) {
+                if case .open(let dialog) = AXLogicProElements.dialogScan() {
+                    return .terminal("New project needs a response: \(AXLogicProElements.describeDialog(dialog))")
+                }
+                if let window = AXLogicProElements.mainWindow(),
+                   !previous.contains(where: { CFEqual($0, window) }),
+                   AXLogicProElements.getTrackHeaders() != nil {
+                    return .success("Opened a new project")
+                }
+                return nil
+            } ?? .terminal("Chose File > New, but Logic has not confirmed a new project")
+        case "project.close", "project.save":
+            guard let main = AXLogicProElements.mainWindow() else {
+                return .error("Cannot identify the active project")
+            }
+            guard let project = AXLogicProElements.documentURL(of: main) else {
+                return .error(operation == "project.save"
+                    ? "Logic has not provided a document path. Use File > Save in Logic to choose a name and location."
+                    : "Cannot confirm which project to close because Logic has not provided a document path.")
+            }
+            guard let item = AXLogicProElements.menuItem(path: ["File", operation == "project.save" ? "Save" : "Close Project"]) else {
+                return .error("Cannot find the active project's File menu command")
+            }
+            let before = Self.lastProjectWrite(project)
+            guard AXHelpers.performAction(item, kAXPressAction) else { return .error("Logic did not accept the File menu command") }
+            let outcome = await AXHelpers.poll(seconds: 5) { () -> ChannelResult? in
+                if case .open(let dialog) = AXLogicProElements.dialogScan() {
+                    return .terminal("Logic needs a response: \(AXLogicProElements.describeDialog(dialog))")
+                }
+                if operation == "project.save" {
+                    if AXLogicProElements.documentURL(of: main)?.path == project.path,
+                       AXLogicProElements.hasUnsavedChanges(main) == false {
+                        return .success("Sent Save for \(project.path). Logic reports no unsaved changes.")
+                    }
+                    if let after = Self.lastProjectWrite(project), after != before { return .success("Saved \(project.path)") }
+                } else if let app = AXLogicProElements.appRoot(),
+                          let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute),
+                          !windows.contains(where: { CFEqual($0, main) }),
+                          !windows.contains(where: { AXLogicProElements.documentURL(of: $0)?.path == project.path }) {
+                    return .success("Closed \(project.path)")
+                }
+                return nil
+            }
+            return outcome ?? .terminal("Sent the File menu command, but could not confirm a change to \(project.path)")
+
+        case "edit.undo", "edit.redo":
+            return await pressEditMenuItem(operation == "edit.undo" ? AXLabels.undo : AXLabels.redo)
 
         // MARK: - Regions
         case "region.get_regions":
@@ -117,8 +323,14 @@ actor AccessibilityChannel: Channel {
             return .error("Region operations not yet implemented via AX")
 
         // MARK: - Plugins
-        case "plugin.list", "plugin.insert", "plugin.bypass", "plugin.remove":
-            return .error("Plugin operations not yet implemented via AX")
+        case "plugin.bypass":
+            return await setPluginBypass(params: params)
+        case "plugin.insert", "plugin.remove":
+            return .error("Plugin insert/remove are not implemented via AX")
+
+        // MARK: - Bounce
+        case "project.bounce_export":
+            return await AXBounce.run(params: params)
 
         // MARK: - Automation
         case "automation.get_mode":
@@ -147,52 +359,182 @@ actor AccessibilityChannel: Channel {
 
     // MARK: - Transport
 
+    private func setSlider(_ slider: AXUIElement, to target: Double) async -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        while clock.now < deadline, !Task.isCancelled, let current = AXValueExtractors.extractSliderValue(slider) {
+            if abs(current - target) < 0.0001 { return true }
+            AXHelpers.setAttribute(slider, kAXValueAttribute, NSNumber(value: target))
+            guard let next = await AXHelpers.poll(seconds: 0.4, {
+                AXValueExtractors.extractSliderValue(slider).flatMap { $0 != current ? $0 : nil }
+            }), abs(next - target) < abs(current - target) else { return false }
+        }
+        return false
+    }
+
+    private func movePlayhead(to position: String) async -> ChannelResult {
+        let values = position.split(separator: ".").compactMap { Int($0) }
+        guard values.count == 4, values.allSatisfy({ $0 > 0 }),
+              let bar = AXLogicProElements.getTransportBar(),
+              let playhead = AXHelpers.findDescendant(of: bar, role: kAXGroupRole, description: "Playhead Position",
+                                                     maxDepth: AXLogicProElements.transportSearchDepth) else {
+            return .error("This position cannot be set through the control bar")
+        }
+        let sliders = AXHelpers.findAllDescendants(of: playhead, role: kAXSliderRole, maxDepth: 4)
+        var edits: [(AXUIElement, Double)] = []
+        var shown = Set<String>()
+        for (axis, value) in zip(Playhead.axes, values) {
+            guard let slider = sliders.first(where: { AXLogicProElements.label(of: $0).lowercased() == axis }) else {
+                if ["division", "tick"].contains(axis), value == 1 { continue }
+                return .error("No \(axis) slider for this position")
+            }
+            edits.append((slider, Double(value)))
+            shown.insert(axis)
+        }
+        for (slider, value) in edits {
+            guard await setSlider(slider, to: value) else { return .terminal("Could not confirm playhead position \(position)") }
+        }
+        guard edits.allSatisfy({ AXValueExtractors.extractSliderValue($0.0) == $0.1 }) else {
+            return .terminal("Playhead moved during position readback")
+        }
+        return Playhead.result(requested: values, shown: shown)
+    }
+
     private func getTransportState() -> ChannelResult {
-        guard let transport = AXLogicProElements.getTransportBar() else {
+        guard let transport = AXLogicProElements.transportBar() else {
             return .error("Cannot locate transport bar")
         }
         let state = AXValueExtractors.extractTransportState(from: transport)
         return encodeResult(state)
     }
 
-    private func setTransport(button name: String, what: String) -> ChannelResult {
+    /// Every track's name, or nil when one could not be read.
+    private static func trackNames(_ rows: [AXSnapshot]) -> [String]? {
+        let names = rows.compactMap(AXValueExtractors.trackName)
+        return names.count == rows.count ? names : nil
+    }
+
+    private func changeTracks(_ change: TrackListChange, menuPath: [String]) async -> ChannelResult {
+        guard let window = AXLogicProElements.mainWindow() else {
+            return .error("Cannot locate Logic's project window")
+        }
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return .error("Could not bring Logic Pro to the front; it disables Track menu commands in the background")
+        }
+        if let row = change.row, let failure = await selectTracks([row]) { return .error(failure) }
+
+        // Nothing from here to the press suspends, and the selection is checked last.
+        func prepare() -> Result<(command: AXUIElement, names: [String]), AXFailure> {
+            guard AXLogicProElements.isMainWindow(window) else {
+                return .failure(AXFailure("Logic's main window changed, so nothing was sent"))
+            }
+            let command: AXUIElement
+            switch menuCommand(menuPath) {
+            case .success(let item): command = item
+            case .failure(let failure): return .failure(failure)
+            }
+            guard let rows = AXLogicProElements.trackRows(in: window), let before = Self.trackNames(rows) else {
+                return .failure(AXFailure("Cannot read every track name, so nothing was changed"))
+            }
+            if let row = change.row {
+                guard rows.indices.contains(row) else {
+                    return .failure(AXFailure("Track at index \(row) not found (\(rows.count) tracks)"))
+                }
+                guard let isStack = AXValueExtractors.stackState(rows[row]) else {
+                    return .failure(AXFailure("Cannot tell whether track \(row) is a track stack, so nothing was changed"))
+                }
+                guard !isStack else {
+                    return .failure(AXFailure("Track \(row) ('\(before[row])') is a track stack, and the command would include the tracks inside it. Do it in Logic, or use flatten_stack first. Nothing was changed."))
+                }
+                let selection = rows.map { AXValueExtractors.rowSelection($0.element) }
+                guard selection.indices.allSatisfy({ selection[$0] == ($0 == row) }) else {
+                    return .failure(AXFailure("Could not confirm that only track \(row) is selected, so nothing was changed"))
+                }
+            }
+            return .success((command, before))
+        }
+        let command: AXUIElement
+        let before: [String]
+        switch Self.bounded(prepare) {
+        case .success(let ready): (command, before) = ready
+        case .failure(let failure): return .error("\(failure.message)")
+        }
+        guard AXHelpers.performAction(command, kAXPressAction) else {
+            return .error("Logic refused \(menuPath.joined(separator: " > "))")
+        }
+
+        // Logic can show a half-updated list for a moment, so a wrong result must hold for 2 seconds.
+        var wrongSince: Date?
+        let result = await AXHelpers.poll(seconds: 15) { () -> ChannelResult? in
+            if case .open(let dialog) = AXLogicProElements.dialogScan() {
+                return .terminal("Logic needs a response: \(AXLogicProElements.describeDialog(dialog))")
+            }
+            guard let rows = AXLogicProElements.trackRows(in: window), let after = Self.trackNames(rows) else { return nil }
+            let count = "{\"track_count\":\(after.count)}"
+            switch change.outcome(before: before, after: after) {
+            case .pending:
+                wrongSince = nil
+                return nil
+            case .confirmed: return .success(count)
+            case .sameName(let name):
+                let did = if case .delete = change { "deleted" } else { "duplicated" }
+                return .unverified("\(count) A neighboring track is also named '\(name)', so only the selection shows which one was \(did).")
+            case .other(let what):
+                let since = wrongSince ?? Date()
+                wrongSince = since
+                guard Date().timeIntervalSince(since) >= 2 else { return nil }
+                return .terminal("Logic \(what). Undo this in Logic before doing anything else.")
+            }
+        }
+        return result ?? .terminal("Logic has not confirmed \(menuPath.last ?? "the track command"). Read logic://tracks before retrying, or you may do it twice.")
+    }
+
+    private static let controlBarHidden = "Logic's Control Bar is hidden, so nothing was changed. "
+        + "Show it from Logic's View menu, then try again."
+
+    /// Turn a Control Bar button on or off, or flip it when `target` is nil, and confirm it
+    /// from Logic's own button state. "Stop" turns playback and recording off.
+    private func setTransport(_ name: String, what: String, to target: Bool?) -> ChannelResult {
         guard let window = AXLogicProElements.mainWindow(),
               !AXLogicProElements.transportContainers(in: window).isEmpty else {
-            return .error("Cannot locate Logic's transport bar")
+            return .error(Self.controlBarHidden)
         }
         let stopping = name == "Stop"
+        // Stopping is confirmed by both buttons being off. Nothing is pressed yet, so the router
+        // can still use Logic's Stop key.
+        if stopping, AXLogicProElements.findTransportButton(named: "Play", in: window) == nil
+            || AXLogicProElements.findTransportButton(named: "Record", in: window) == nil {
+            return .error("Logic's Control Bar hides Play or Record, so stopping cannot be confirmed from it")
+        }
+        if !stopping, AXLogicProElements.findTransportButton(named: name, in: window) == nil {
+            return .error("Logic's Control Bar does not show \(name), so nothing was pressed. "
+                + "Control-click the Control Bar in Logic and choose Customize Control Bar and Display to add it.")
+        }
+        let readButtons = { () -> Bool? in
+            guard AXLogicProElements.isMainWindow(window) else { return nil }
+            return stopping ? AXLogicProElements.transportIsActive(in: window)
+                : AXLogicProElements.transportToggleIsOn(name, in: window)
+        }
+        let read = { AXReadBudget.search(readButtons) }
+        guard let target = target ?? read().map({ !$0 }) else {
+            return .error("Cannot read \(what) in Logic's Control Bar")
+        }
         let outcome = TransportSwitch.set(
-            !stopping,
-            read: {
-                guard AXLogicProElements.isMainWindow(window) else { return nil }
-                if !stopping { return AXLogicProElements.transportToggleIsOn(name, in: window) }
-                return TransportSwitch.active(
-                    play: AXLogicProElements.transportToggleIsOn("Play", in: window),
-                    record: AXLogicProElements.transportToggleIsOn("Record", in: window)
-                )
-            },
+            target,
+            read: read,
             press: {
                 let button = stopping
                     ? AXLogicProElements.findStopButton(in: window)
-                    : AXLogicProElements.findTransportButton(named: name, window: window)
+                    : AXLogicProElements.findTransportButton(named: name, in: window)
                 guard let button, AXLogicProElements.isMainWindow(window) else { return false }
-                return AXLogicProElements.pressTransportButton(button)
-            }
+                return AXHelpers.performAction(button, kAXPressAction)
+            },
+            seconds: name == "Record" ? 6 : 2
         )
         guard AXLogicProElements.isMainWindow(window) else {
-            return .terminalError("Logic's main window changed. Check the transport before retrying.")
+            return .terminal("Logic's main window changed. Check the transport before retrying.")
         }
-        return TransportSwitch.result(outcome, what: what, target: !stopping)
-    }
-
-    private func toggleTransportButton(named name: String) -> ChannelResult {
-        guard let button = AXLogicProElements.findTransportButton(named: name) else {
-            return .error("Cannot find transport button: \(name)")
-        }
-        guard AXHelpers.performAction(button, kAXPressAction) else {
-            return .error("Failed to press transport button: \(name)")
-        }
-        return .success("{\"toggled\":\"\(name)\"}")
+        return TransportSwitch.result(outcome, what: what, target: target)
     }
 
     private func setTempo(params: [String: String]) -> ChannelResult {
@@ -212,7 +554,7 @@ actor AccessibilityChannel: Channel {
         // Older Logic: an editable tempo text field.
         guard AXLogicProElements.isMainWindow(window),
               let transport = AXLogicProElements.transportContainers(in: window).first else {
-            return .error("Cannot locate Logic's transport bar")
+            return .error(Self.controlBarHidden)
         }
         let texts = AXHelpers.findAllDescendants(of: transport, role: kAXTextFieldRole, maxDepth: 4)
         for field in texts {
@@ -237,25 +579,44 @@ actor AccessibilityChannel: Channel {
     // MARK: - Tracks
 
     private func getTracks() -> ChannelResult {
-        let headers = AXLogicProElements.allTrackHeaders()
-        if headers.isEmpty {
-            return .error("No track headers found — is a project open?")
+        guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .error(Self.noTrackList) }
+        switch Self.trackStates(rows) {
+        case .success(let tracks): return tracks.isEmpty ? .error("The project has no tracks") : encodeResult(tracks)
+        case .failure(let failure): return .error(failure.message)
         }
-        let tracks = headers.enumerated().map { index, header in
-            AXValueExtractors.extractTrackState(from: header, index: index)
-        }
-        return encodeResult(tracks)
     }
 
-    private func getSelectedTrack() -> ChannelResult {
-        let headers = AXLogicProElements.allTrackHeaders()
-        for (index, header) in headers.enumerated() {
-            if AXValueExtractors.isTrackSelected(header) {
-                let track = AXValueExtractors.extractTrackState(from: header, index: index)
-                return encodeResult(track)
+    /// Every row as a track. One row Logic did not describe fails the read, because a made-up
+    /// name or state would be acted on.
+    private static func trackStates(_ rows: [AXSnapshot]) -> Result<[TrackState], AXFailure> {
+        var tracks: [TrackState] = []
+        for (index, row) in rows.enumerated() {
+            guard let track = AXValueExtractors.extractTrackState(from: row, index: index) else {
+                return .failure(AXFailure("Could not read track \(index). Try again."))
             }
+            tracks.append(track)
         }
-        return .error("No track is currently selected")
+        return .success(tracks)
+    }
+
+    private static let noTrackList = "Cannot find Logic's track list. Open a project and show its track headers. "
+        + "If Logic runs in a language other than English or Traditional Chinese, add its name for \"Tracks header\" "
+        + "as tracksHeader in LOGIC_PRO_MCP_AX_LABELS."
+
+    private func getSelectedTrack() -> ChannelResult {
+        guard let rows = AXLogicProElements.trackRows() else { return .error(Self.noTrackList) }
+        switch Self.trackStates(rows) {
+        case .success(let tracks): return tracks.first(where: \.isSelected).map(encodeResult) ?? .error("No track is currently selected")
+        case .failure(let failure): return .error(failure.message)
+        }
+    }
+
+    /// Run reads that lead up to a change under one limit, so a stuck Logic is reported once.
+    private static func bounded<T>(_ body: () -> Result<T, AXFailure>) -> Result<T, AXFailure> {
+        switch AXReadBudget.run(seconds: 20, body) {
+        case .success(let result): result
+        case .failure(let exhausted): .failure(AXFailure("\(exhausted.message) Nothing was changed."))
+        }
     }
 
     private func selectTrack(params: [String: String]) async -> ChannelResult {
@@ -274,33 +635,47 @@ actor AccessibilityChannel: Channel {
     /// success, otherwise why Logic did not take it. Color and stack commands
     /// act on the selection, so they must never run on an unconfirmed one.
     private func selectTracks(_ indices: [Int]) async -> String? {
-        if let app = AXLogicProElements.appRoot() {
-            let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
-            if windows.contains(where: { AXHelpers.getAttribute($0, kAXModalAttribute) == true }) {
-                return "Logic is showing a dialog (for example \"Number of MIDI ports changed\" after this server starts). Close it in Logic, then try again."
+        func locate() -> Result<(rail: AXUIElement, headers: [AXUIElement], mixer: AlignedMixer?), AXFailure> {
+            if let app = AXLogicProElements.appRoot() {
+                let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
+                if windows.contains(where: { AXHelpers.getAttribute($0, kAXModalAttribute) == true }) {
+                    return .failure(AXFailure("Logic is showing a dialog (for example \"Number of MIDI ports changed\" after the first MIDI command). Close it in Logic, then try again."))
+                }
             }
+            guard let rail = AXLogicProElements.getTrackHeaders(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(Self.noTrackList)) }
+            let rows = AXSnapshot.read(rail, depth: AXValueExtractors.headerDepth + 1).children
+            if let missing = indices.first(where: { !rows.indices.contains($0) }) {
+                return .failure(AXFailure("Track at index \(missing) not found (\(rows.count) tracks)"))
+            }
+            return .success((rail, rows.map(\.element), Self.alignedMixer(rows)))
         }
-        guard let rail = AXLogicProElements.getTrackHeaders() else {
-            return "Cannot locate the track list. Is a project open?"
-        }
-        let headers = AXHelpers.getChildren(rail)
-        if let missing = indices.first(where: { !headers.indices.contains($0) }) {
-            return "Track at index \(missing) not found (\(headers.count) tracks)"
+        let rail: AXUIElement
+        let headers: [AXUIElement]
+        let mixer: AlignedMixer?
+        switch Self.bounded(locate) {
+        case .success(let found): (rail, headers, mixer) = found
+        case .failure(let failure): return failure.message
         }
         let wanted = Set(indices)
         // Logic 13 ignores selection written to the track list but takes it from the Mixer.
-        if let (mixer, strips) = Self.alignedMixerStrips(headers) {
-            AXHelpers.setAttribute(mixer, kAXSelectedChildrenAttribute, indices.map { strips[$0] } as CFArray)
+        if let mixer {
+            if let failure = await ProjectWindow.writeError() { return failure }
+            AXHelpers.setAttribute(mixer.area, kAXSelectedChildrenAttribute, indices.map { mixer.strips[$0] } as CFArray)
             if await selectionSettles(headers, wanted) { return nil }
         }
+        if let failure = await ProjectWindow.writeError() { return failure }
         AXHelpers.setAttribute(rail, kAXSelectedChildrenAttribute, indices.map { headers[$0] } as CFArray)
         if await selectionSettles(headers, wanted) { return nil }
-        for (row, header) in headers.enumerated() {
-            AXHelpers.setAttribute(header, kAXSelectedAttribute, NSNumber(value: wanted.contains(row)))
+        if let failure = await ProjectWindow.writeError() { return failure }
+        _ = AXReadBudget.run(seconds: 20) {
+            for (row, header) in headers.enumerated() {
+                AXHelpers.setAttribute(header, kAXSelectedAttribute, NSNumber(value: wanted.contains(row)))
+            }
         }
         if await selectionSettles(headers, wanted) { return nil }
         // Server 0.1.0 selected a track by pressing its header, which some older Logic versions accept.
         if indices.count == 1 {
+            if let failure = await ProjectWindow.writeError() { return failure }
             AXHelpers.performAction(headers[indices[0]], kAXPressAction)
             if await selectionSettles(headers, wanted) { return nil }
         }
@@ -309,36 +684,40 @@ actor AccessibilityChannel: Channel {
             + "tracks in Logic yourself and repeat the call with use_selection: true."
     }
 
+    private struct AlignedMixer {
+        let area: AXUIElement
+        let strips: [AXUIElement]
+    }
+
     /// The Mixer and its strips, only when the strips line up with the tracks
     /// row for row, so a strip index always names the same track.
-    private static func alignedMixerStrips(_ headers: [AXUIElement]) -> (AXUIElement, [AXUIElement])? {
-        guard let mixer = AXLogicProElements.getMixerArea() else { return nil }
+    private static func alignedMixer(_ rows: [AXSnapshot]) -> AlignedMixer? {
+        guard let mixer = AXLogicProElements.getMixerArea(in: ProjectWindow.trackWindow) else { return nil }
         let strips = AXHelpers.getChildren(mixer)
-        let headerNames = headers.map(AXValueExtractors.extractTrackName)
+        guard let trackNames = trackNames(rows) else { return nil }
         // A strip's AXDescription sometimes shows other text (measured: "140 1 4"),
         // but its name field's value is always the track name.
-        let stripNames = strips.prefix(headers.count).map { AXLogicProElements.stripName($0) ?? "" }
-        let stackRows = Set(headers.indices.filter { AXValueExtractors.isStackHeader(headers[$0]) })
-        guard SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: headerNames, stackRows: stackRows) else {
+        let stripNames = strips.prefix(rows.count).map { AXLogicProElements.stripName($0) ?? "" }
+        let stackRows = Set(rows.indices.filter { AXValueExtractors.stackState(rows[$0]) == true })
+        guard SessionOrganizer.mixerMatchesTracks(stripNames: Array(stripNames), trackNames: trackNames, stackRows: stackRows) else {
             return nil
         }
-        return (mixer, strips)
+        return AlignedMixer(area: mixer, strips: strips)
     }
 
     private func selectionSettles(_ headers: [AXUIElement], _ wanted: Set<Int>) async -> Bool {
-        for _ in 0..<8 {
-            let matches = headers.indices.allSatisfy {
-                AXValueExtractors.isRowSelected(headers[$0]) == wanted.contains($0)
-            }
-            if matches { return true }
-            do { try await Task.sleep(for: .milliseconds(40)) } catch { return false }
-        }
-        return false
+        await AXHelpers.poll(seconds: 0.5 + Double(headers.count) * 0.005) {
+            headers.indices.allSatisfy {
+                (AXValueExtractors.rowSelection(headers[$0]) ?? false) == wanted.contains($0)
+            } ? true : nil
+        } != nil
     }
 
-    private static func selectedRows() -> [Int] {
-        let headers = AXLogicProElements.allTrackHeaders()
-        return headers.indices.filter { AXValueExtractors.isRowSelected(headers[$0]) }
+    private static func selectedRows() -> Result<[Int], AXFailure> {
+        bounded {
+            guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(noTrackList)) }
+            return .success(rows.indices.filter { AXValueExtractors.rowSelection(rows[$0].element) == true })
+        }
     }
 
     private static func indexList(_ raw: String?) -> [Int]? {
@@ -356,73 +735,88 @@ actor AccessibilityChannel: Channel {
         guard params["use_selection"] == "true" else {
             return .failure(AXFailure("Missing 'indices' (or use_selection: true)"))
         }
-        let rows = Self.selectedRows()
-        return rows.isEmpty ? .failure(AXFailure("No tracks are selected in Logic")) : .success(rows)
+        return Self.selectedRows().flatMap {
+            $0.isEmpty ? .failure(AXFailure("No tracks are selected in Logic")) : .success($0)
+        }
     }
 
     /// Logic greys out Track menu commands while it is in the background.
-    private func pressMenu(_ path: [String]) async -> String? {
-        let label = path.joined(separator: " > ")
+    private func pressMenu(_ path: [String]) async -> (message: String, allowFallback: Bool)? {
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return "Could not bring Logic Pro to the front; it disables \(label) in the background"
+            return ("Could not bring Logic Pro to the front; it disables \(path.joined(separator: " > ")) in the background", false)
         }
+        if let failure = await ProjectWindow.writeError() { return (failure, false) }
+        switch menuCommand(path) {
+        case .failure(let failure): return (failure.message, true)
+        case .success(let item):
+            if let failure = await ProjectWindow.writeError() { return (failure, false) }
+            return AXHelpers.performAction(item, kAXPressAction) ? nil : ("Failed to press \(path.joined(separator: " > "))", true)
+        }
+    }
+
+    private func menuCommand(_ path: [String]) -> Result<AXUIElement, AXFailure> {
+        let label = path.joined(separator: " > ")
         guard let item = AXLogicProElements.menuItem(path: path) else {
-            return "Cannot find the menu item \(label)"
+            return .failure(AXFailure("Cannot find the menu item \(label)"))
         }
-        if let enabled: Bool = AXHelpers.getAttribute(item, kAXEnabledAttribute), !enabled {
-            return "\(label) is disabled in Logic right now"
+        func isDisabled() -> Bool { (AXHelpers.getAttribute(item, kAXEnabledAttribute) as Bool?) == false }
+        // Logic refreshes a submenu's items only when its menu opens. After a moment with no project
+        // open they read as disabled, and ignore a press, until then (measured on Logic 13).
+        if isDisabled(), let menu = AXLogicProElements.menuItem(path: Array(path.prefix(1))) {
+            AXHelpers.performAction(menu, kAXPressAction)
+            usleep(200_000)
+            AXHelpers.getChildren(menu).first.map { _ = AXHelpers.performAction($0, kAXCancelAction) }
+            usleep(200_000)
         }
-        guard AXHelpers.performAction(item, kAXPressAction) else {
-            return "Failed to press \(label)"
-        }
-        return nil
+        guard !isDisabled() else { return .failure(AXFailure("\(label) is disabled in Logic right now")) }
+        return .success(item)
     }
 
     /// Wait for a control in a dialog, sheet or palette Logic just opened.
     /// Searches sheets on the main window and every other window, never the
     /// main window's whole tree, which is large and holds unrelated matches.
     private func waitForDialogControl(role: String?, label: String) async -> AXUIElement? {
-        for _ in 0..<20 {
-            guard let app = AXLogicProElements.appRoot() else { return nil }
-            let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
-            let main = AXLogicProElements.mainWindow()
-            let roots = windows.flatMap { window -> [AXUIElement] in
-                guard let main, CFEqual(window, main) else { return [window] }
-                return AXHelpers.getChildren(window).filter { AXHelpers.getRole($0) == kAXSheetRole }
-            }
+        await AXHelpers.poll(seconds: 3) { Self.dialogControl(role: role, label: label) }
+    }
+
+    private static func dialogControl(role: String?, label: String) -> AXUIElement? {
+        guard let app = AXLogicProElements.appRoot() else { return nil }
+        let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
+        let main = AXLogicProElements.mainWindow()
+        for window in windows {
+            let isMain = main.map { CFEqual(window, $0) } == true
+            let roots = isMain ? AXHelpers.getChildren(window).filter { AXHelpers.getRole($0) == kAXSheetRole } : [window]
             for root in roots {
                 if let hit = AXHelpers.findDescendant(of: root, role: role, title: label, maxDepth: 8)
                     ?? AXHelpers.findDescendant(of: root, role: role, description: label, maxDepth: 8) {
                     return hit
                 }
             }
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return nil }
         }
         return nil
     }
 
     /// Close a dialog this channel opened so it does not block Logic.
     private func cancelDialog() async {
-        if let cancel = await waitForDialogControl(role: kAXButtonRole, label: "Cancel") {
+        if let cancel = await waitForDialogControl(role: kAXButtonRole, label: "Cancel"), await ProjectWindow.writeError() == nil {
             AXHelpers.performAction(cancel, kAXPressAction)
         }
     }
 
-    private static func stackRows() -> [SessionOrganizer.StackRow] {
-        AXLogicProElements.allTrackHeaders().enumerated().compactMap { row, header in
-            guard AXValueExtractors.isStackHeader(header) else { return nil }
-            return SessionOrganizer.StackRow(index: row, name: AXValueExtractors.extractTrackState(from: header, index: row).name)
+    private static func stackRows() -> Result<[SessionOrganizer.StackRow], AXFailure> {
+        bounded {
+            guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(noTrackList)) }
+            return trackStates(rows).map { tracks in
+                tracks.filter(\.isStack).map { SessionOrganizer.StackRow(index: $0.id, name: $0.name) }
+            }
         }
     }
 
-    private static func stackCount() -> Int { stackRows().count }
-
-    private func waitForStackCount(_ isDone: (Int) -> Bool) async -> Bool {
-        for _ in 0..<60 {
-            if isDone(Self.stackCount()) { return true }
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+    private func waitForStacks(_ isDone: (Int) -> Bool) async -> [SessionOrganizer.StackRow]? {
+        await AXHelpers.poll(seconds: 8) {
+            guard case .success(let stacks) = Self.stackRows(), isDone(stacks.count) else { return nil }
+            return stacks
         }
-        return false
     }
 
     private func setTrackColor(params: [String: String]) async -> ChannelResult {
@@ -436,17 +830,11 @@ actor AccessibilityChannel: Channel {
         }
         let wasOpen = Self.colorPalette() != nil
         if !wasOpen, let failure = await pressMenu(["Track", "Assign Track Color…"]) {
+            guard failure.allowFallback else { return .error(failure.message) }
             // Older Logic versions open the same palette from View > Show Colors.
-            guard await pressMenu(["View", "Show Colors"]) == nil else { return .error(failure) }
+            if let problem = await pressMenu(["View", "Show Colors"]) { return .error(problem.message) }
         }
-        var palette: AXUIElement?
-        for _ in 0..<20 where palette == nil {
-            palette = Self.colorPalette()
-            if palette == nil {
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return .error("Cancelled") }
-            }
-        }
-        guard let palette else {
+        guard let palette = await AXHelpers.poll(seconds: 2, Self.colorPalette) else {
             return .error("Logic's color palette did not open")
         }
         if !wasOpen {
@@ -468,14 +856,16 @@ actor AccessibilityChannel: Channel {
             return .error("Could not bring Logic Pro to the front to use the color palette")
         }
         // Logic 13's swatches report success to AXPress and do nothing, so a real click follows.
+        if let failure = await ProjectWindow.writeError() { return .error(failure) }
         AXHelpers.performAction(swatch, kAXPressAction)
-        if await Self.undoBecomes("Undo Change Track Color", tries: 6) {
+        if await Self.undoBecomes("Undo Change Track Color", seconds: 0.5) {
             return .unverified("{\"tracks\":\(rows),\"color\":\(color)}")
         }
+        if let failure = await ProjectWindow.writeError() { return .error(failure) }
         guard Self.click(at: center) else {
-            return .error("Could not post a mouse click")
+            return .error("Could not click the color; another window may be covering Logic's palette")
         }
-        if await Self.undoBecomes("Undo Change Track Color", tries: 40) {
+        if await Self.undoBecomes("Undo Change Track Color", seconds: 3) {
             // Logic does not expose track color to Accessibility; the undo entry is the readback.
             return .unverified("{\"tracks\":\(rows),\"color\":\(color)}")
         }
@@ -488,12 +878,8 @@ actor AccessibilityChannel: Channel {
         return (names as? [String]) ?? []
     }
 
-    private static func undoBecomes(_ title: String, tries: Int) async -> Bool {
-        for _ in 0..<tries {
-            if undoTitle() == title { return true }
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
-        }
-        return false
+    private static func undoBecomes(_ title: String, seconds: Double) async -> Bool {
+        await AXHelpers.poll(seconds: seconds) { undoTitle() == title ? true : nil } != nil
     }
 
     private static func colorPalette() -> AXUIElement? {
@@ -512,8 +898,35 @@ actor AccessibilityChannel: Channel {
         return AXHelpers.getTitle(first)
     }
 
-    /// A real left click, then the pointer goes back where it was.
+    /// Bring a track list control on screen and click it. Returns why it could not, or nil.
+    private static func click(_ element: AXUIElement) async -> String? {
+        func clickablePoint() -> CGPoint? {
+            guard let frame = AXHelpers.frame(element) else { return nil }
+            let point = CGPoint(x: frame.midX, y: frame.midY)
+            return isOnTop(element, at: point) ? point : nil
+        }
+        var point = clickablePoint()
+        if point == nil {
+            if let failure = await ProjectWindow.writeError() { return failure }
+            AXHelpers.reveal(element)
+            usleep(150_000)
+            point = clickablePoint()
+        }
+        if let failure = await ProjectWindow.writeError() { return failure }
+        guard let point, isOnTop(element, at: point) else { return "something is covering it; close that and try again" }
+        return click(at: point) ? nil : "the click could not be sent"
+    }
+
+    /// A real left click, then the pointer goes back where it was. Refuses when another app's
+    /// window, such as a macOS permission prompt, is at that spot.
     private static func click(at point: CGPoint) -> Bool {
+        var hit: AXUIElement?
+        var owner: pid_t = 0
+        guard AXUIElementCopyElementAtPosition(
+            AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit
+        ) == .success, let hit, AXUIElementGetPid(hit, &owner) == .success, owner == ProcessUtils.logicProPID() else {
+            return false
+        }
         let source = CGEventSource(stateID: .hidSystemState)
         let saved = CGEvent(source: nil)?.location
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
@@ -533,28 +946,34 @@ actor AccessibilityChannel: Channel {
         case .success(let resolved): rows = resolved
         case .failure(let failure): return .error(failure.message)
         }
-        let stacksBefore = Self.stackRows()
+        let stacksBefore: [SessionOrganizer.StackRow]
+        switch Self.stackRows() {
+        case .success(let stacks): stacksBefore = stacks
+        case .failure(let failure): return .error(failure.message)
+        }
         if let failure = await pressMenu(["Track", "Create Track Stack…"]) {
-            return .error(failure)
+            return .error(failure.message)
         }
         // Logic 13 labels the choice "Folder stack"; earlier versions use "Folder Stack".
         var kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel)
         if kind == nil {
             kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel.capitalized)
         }
+        if let failure = await ProjectWindow.writeError() { return .error(failure) }
         guard let kind, AXHelpers.performAction(kind, kAXPressAction) else {
             await cancelDialog()
             return .error("The Create Track Stack dialog did not offer '\(kindLabel)'")
         }
-        guard let create = await waitForDialogControl(role: kAXButtonRole, label: "Create"),
-              AXHelpers.performAction(create, kAXPressAction) else {
+        let create = await waitForDialogControl(role: kAXButtonRole, label: "Create")
+        if let failure = await ProjectWindow.writeError() { return .error(failure) }
+        guard let create, AXHelpers.performAction(create, kAXPressAction) else {
             await cancelDialog()
             return .error("Could not press Create in the Create Track Stack dialog")
         }
-        guard await waitForStackCount({ $0 > stacksBefore.count }) else {
+        guard let stacksAfter = await waitForStacks({ $0 > stacksBefore.count }) else {
             return .error("Logic did not create the track stack")
         }
-        guard let stackIndex = SessionOrganizer.newStackRow(before: stacksBefore, after: Self.stackRows(), expected: rows.min()) else {
+        guard let stackIndex = SessionOrganizer.newStackRow(before: stacksBefore, after: stacksAfter, expected: rows.min()) else {
             return .error("Logic created a track stack but its row could not be found, so it was not named")
         }
         if let name = params["name"], !name.isEmpty {
@@ -566,22 +985,25 @@ actor AccessibilityChannel: Channel {
         return encodeResult(StackResult(stackIndex: stackIndex, kind: kindLabel, tracks: rows, name: params["name"]))
     }
 
-    /// A summing stack has its own audio channel strip, with a pan control; a
-    /// folder stack's strip has only level controls (measured on Logic 13). Menu
-    /// state was not a usable signal: it depended on the selection route.
-    private func getStackKind(params: [String: String]) async -> ChannelResult {
-        guard let indexStr = params["index"], let index = Int(indexStr) else {
+    /// See `ChannelStripReader.stackKind`. Menu state was not a usable signal: it depended on
+    /// the selection route.
+    private func getStackKind(params: [String: String]) -> ChannelResult {
+        guard let index = params["index"].flatMap(Int.init) else {
             return .error("Missing or invalid 'index' parameter")
         }
-        let headers = AXLogicProElements.allTrackHeaders()
-        guard headers.indices.contains(index), AXValueExtractors.isStackHeader(headers[index]) else {
+        guard let rows = AXLogicProElements.trackRows() else { return .error(Self.noTrackList) }
+        guard rows.indices.contains(index), AXValueExtractors.stackState(rows[index]) == true else {
             return .error("Track \(index) is not a track stack")
         }
-        guard let (_, strips) = Self.alignedMixerStrips(headers) else {
+        guard let mixer = Self.alignedMixer(rows) else {
             return .error("Show the Mixer in the main window (press X in Logic) so the stack type can be read")
         }
-        let hasPan = AXHelpers.getChildren(strips[index]).contains { AXHelpers.getDescription($0) == AXLogicProElements.StripControl.pan }
-        return .success("{\"index\":\(index),\"kind\":\"\(hasPan ? "summing" : "folder")\"}")
+        let strip = AXSnapshot.read(mixer.strips[index], depth: AXLogicProElements.stripDepth)
+        let hasPan = strip.descendants(role: kAXSliderRole).contains { AXLabels.pan.matches($0.description) }
+        guard let kind = hasPan ? .summing : ChannelStripReader.live.stackKind(of: strip) else {
+            return .error("Could not read all of stack \(index)'s channel strip, so its type is unknown. Nothing was changed.")
+        }
+        return .success("{\"index\":\(index),\"kind\":\"\(kind.rawValue)\"}")
     }
 
     /// Close every open stack, so each stack's tracks show up as a gap in
@@ -590,52 +1012,72 @@ actor AccessibilityChannel: Channel {
     private func closeStacks() async -> ChannelResult {
         var closed = 0
         for _ in 0..<100 {
-            let open = AXLogicProElements.allTrackHeaders()
-                .compactMap(AXValueExtractors.stackArrow)
-                .first { (AXHelpers.getValue($0) as? NSNumber)?.intValue == 1 }
+            if let failure = await ProjectWindow.writeError() { return .error(failure) }
+            let open: AXUIElement?
+            switch Self.openStackArrow() {
+            case .success(let arrow): open = arrow
+            case .failure(let failure): return .error(failure.message)
+            }
             guard let arrow = open else { return .success("{\"closed\":\(closed)}") }
             guard await ProcessUtils.ensureLogicFrontmost() else {
                 return .error("Could not bring Logic Pro to the front to close a track stack")
             }
             // Some Logic versions close a stack on AXPress; Logic 13 needs a real click.
+            if let failure = await ProjectWindow.writeError() { return .error(failure) }
             AXHelpers.performAction(arrow, kAXPressAction)
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return .error("Cancelled") }
             if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == 1 {
-                guard let frame = AXHelpers.frame(arrow), Self.click(at: CGPoint(x: frame.midX, y: frame.midY)) else {
-                    return .error("Could not click a track stack's arrow")
+                if let problem = await Self.click(arrow) {
+                    return .error("Could not close a track stack: \(problem)")
                 }
             }
-            var shut = false
-            for _ in 0..<20 where !shut {
-                shut = (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == 0
-                if !shut {
-                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return .error("Cancelled") }
-                }
-            }
+            let shut = await AXHelpers.poll(seconds: 2) {
+                (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == 0 ? true : nil
+            } != nil
             guard shut else { return .error("Clicked a track stack's arrow but the stack stayed open") }
             closed += 1
         }
         return .error("Could not close all track stacks")
     }
 
+    static func hasOpenStacks() -> Bool? {
+        try? openStackArrow().get() != nil
+    }
+
+    private static func openStackArrow() -> Result<AXUIElement?, AXFailure> {
+        bounded {
+            guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(noTrackList)) }
+            for row in rows {
+                guard let isStack = AXValueExtractors.stackState(row) else { return .failure(AXFailure(noTrackList)) }
+                if isStack {
+                    guard let arrow = row.children.first(where: { $0.role == kAXDisclosureTriangleRole }),
+                          let value = arrow.value as? NSNumber else { return .failure(AXFailure("Cannot read the stack arrow")) }
+                    if value.intValue == 1 { return .success(arrow.element) }
+                }
+            }
+            return .success(nil)
+        }
+    }
+
     private func flattenTrackStack(params: [String: String]) async -> ChannelResult {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
         }
-        guard let header = AXLogicProElements.findTrackHeader(at: index) else {
-            return .error("Track at index \(index) not found")
+        let stacksBefore: [SessionOrganizer.StackRow]
+        switch Self.stackRows() {
+        case .success(let stacks): stacksBefore = stacks
+        case .failure(let failure): return .error(failure.message)
         }
-        guard AXValueExtractors.isStackHeader(header) else {
+        guard stacksBefore.contains(where: { $0.index == index }) else {
             return .error("Track \(index) is not a track stack")
         }
         if let failure = await selectTracks([index]) {
             return .error(failure)
         }
-        let stacksBefore = Self.stackCount()
         if let failure = await pressMenu(["Track", "Flatten Stack"]) {
-            return .error(failure)
+            return .error(failure.message)
         }
-        guard await waitForStackCount({ $0 < stacksBefore }) else {
+        guard await waitForStacks({ $0 < stacksBefore.count }) != nil else {
             return .error("Logic did not flatten the stack at track \(index)")
         }
         return .success("{\"flattened\":\(index)}")
@@ -651,12 +1093,13 @@ actor AccessibilityChannel: Channel {
             return .error("Missing or invalid '\(stateKey)' parameter")
         }
         let finder: (Int) -> AXUIElement? = switch buttonName {
+        case "Input Monitoring": AXLogicProElements.findTrackInputMonitorButton
         case "Mute": AXLogicProElements.findTrackMuteButton
         case "Solo": AXLogicProElements.findTrackSoloButton
         case "Record": AXLogicProElements.findTrackArmButton
         default: { _ in nil }
         }
-        guard let button = finder(index) else {
+        guard let button = AXReadBudget.search({ finder(index) }) else {
             return .error("Track \(index) has no \(buttonName) button. Logic hides it on some track types, and when the track header is too narrow to show it.")
         }
         // Only a value that is clearly on or off counts; anything else means "can't read it".
@@ -687,15 +1130,8 @@ actor AccessibilityChannel: Channel {
         guard !Task.isCancelled else {
             return .error("Cancelled; \(buttonName) on track \(index) is still \(desired ? "off" : "on")")
         }
-        guard let frame = AXHelpers.frame(button) else {
-            return .error("Cannot locate \(buttonName) on track \(index) to click it")
-        }
-        let point = CGPoint(x: frame.midX, y: frame.midY)
-        guard Self.isOnTop(button, at: point) else {
-            return .error("Something is covering \(buttonName) on track \(index); close it and try again")
-        }
-        guard Self.click(at: point) else {
-            return .error("Could not click \(buttonName) on track \(index)")
+        if let problem = await Self.click(button) {
+            return .error("Could not click \(buttonName) on track \(index): \(problem)")
         }
         if await Self.waitForToggle(state, toBe: desired) { return reply(true) }
         return .error("Clicked \(buttonName) on track \(index) but could not confirm it is \(desired ? "on" : "off"); read logic://tracks to check")
@@ -717,11 +1153,7 @@ actor AccessibilityChannel: Channel {
     }
 
     private static func waitForToggle(_ state: () -> Bool?, toBe desired: Bool) async -> Bool {
-        for _ in 0..<20 {
-            if state() == desired { return true }
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
-        }
-        return false
+        await AXHelpers.poll(seconds: 1.5) { state() == desired ? true : nil } != nil
     }
 
     /// Logic 13's track name field is read-only to Accessibility, so this uses
@@ -735,34 +1167,37 @@ actor AccessibilityChannel: Channel {
             return .error(failure)
         }
         var field: AXUIElement?
-        if await pressMenu(["Track", "Rename Track"]) != nil {
+        if let failure = await pressMenu(["Track", "Rename Track"]) {
+            guard failure.allowFallback else { return .error(failure.message) }
             // Older Logic versions without Track > Rename Track let the name field be typed into.
             field = AXLogicProElements.findTrackNameField(trackIndex: index)
-            field.map { AXHelpers.performAction($0, kAXPressAction) }
+            if let failure = await ProjectWindow.writeError() { return .error(failure) }
+            if let field { AXHelpers.performAction(field, kAXPressAction) }
         }
-        for _ in 0..<20 where field == nil {
-            if let app = AXLogicProElements.appRoot(),
-               let focused: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedUIElementAttribute),
-               AXHelpers.getRole(focused) == kAXTextFieldRole {
-                field = focused
-            } else {
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { return .error("Cancelled") }
+        if field == nil {
+            field = await AXHelpers.poll(seconds: 2) { () -> AXUIElement? in
+                guard let app = AXLogicProElements.appRoot(),
+                      let focused: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedUIElementAttribute),
+                      AXHelpers.getRole(focused) == kAXTextFieldRole else { return nil }
+                return focused
             }
         }
         guard let field else {
             return .error("Logic did not open a name field for track \(index)")
         }
+        if let target = ProjectWindow.target, let owner: AXUIElement = AXHelpers.getAttribute(field, kAXWindowAttribute),
+           !CFEqual(target.window, owner) { return .error("The name field belongs to another window.") }
+        if let failure = await ProjectWindow.writeError() { return .error(failure) }
         guard AXHelpers.setAttribute(field, kAXValueAttribute, name as CFTypeRef) else {
             return .error("Logic did not accept the new name for track \(index)")
         }
+        if let failure = await ProjectWindow.writeError() { return .error(failure) }
         AXHelpers.performAction(field, kAXConfirmAction)
-        for _ in 0..<20 {
-            if let header = AXLogicProElements.findTrackHeader(at: index),
-               AXValueExtractors.extractTrackState(from: header, index: index).name == name {
-                return encodeResult(["track": String(index), "name": name])
-            }
-            do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
+        let renamed = await AXHelpers.poll(seconds: 2) { () -> Bool? in
+            guard let header = AXLogicProElements.findTrackHeader(at: index) else { return nil }
+            return AXValueExtractors.trackName(in: AXSnapshot.read(header, depth: AXValueExtractors.headerDepth)) == name ? true : nil
         }
+        if renamed != nil { return encodeResult(["track": String(index), "name": name]) }
         return .error("Renamed track \(index) but Logic does not show the name '\(name)'")
     }
 
@@ -773,15 +1208,80 @@ actor AccessibilityChannel: Channel {
         case pan
     }
 
+    /// Read `project`'s Marker List, opening it if needed. With `expecting`, wait until it shows
+    /// that many markers: an open list keeps showing its old rows for a moment after a change.
+    private func readMarkers(
+        of project: ProjectIdentity, expecting count: Int? = nil
+    ) async -> Result<[MarkerState], AXFailure> {
+        let window: AXUIElement
+        var opened = false
+        if case .found(let list) = AXLogicProElements.markerList(of: project) {
+            window = list
+        } else {
+            guard AXLogicProElements.mainWindow().flatMap(AXLogicProElements.projectIdentity) == project else {
+                return .failure(AXFailure("Logic's active project changed; its Marker List was not opened"))
+            }
+            guard let app = AXLogicProElements.appRoot(),
+                  let item = AXLogicProElements.menuItem(path: ["Navigate", "Open Marker List"]),
+                  let previous: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) else {
+                return .failure(AXFailure("Cannot find Navigate > Open Marker List"))
+            }
+            AXHelpers.performAction(item, kAXPressAction)
+            guard let list = await AXHelpers.poll(seconds: 2, { () -> AXUIElement? in
+                guard case .found(let list) = AXLogicProElements.markerList(of: project, openedAfter: previous) else { return nil }
+                return list
+            }) else {
+                if case .notOurs = AXLogicProElements.markerList(of: project, openedAfter: previous) {
+                    return .failure(AXFailure("Cannot tell whether the open Marker List belongs to '\(project.name)'. Close other projects and their Marker Lists, then try again."))
+                }
+                return .failure(AXFailure("The Marker List did not open"))
+            }
+            window = list
+            opened = true
+        }
+        defer {
+            if opened, let close: AXUIElement = AXHelpers.getAttribute(window, kAXCloseButtonAttribute) {
+                AXHelpers.performAction(close, kAXPressAction)
+            }
+        }
+        let markers = await AXHelpers.poll(seconds: 2) { () -> [MarkerState]? in
+            guard let table = AXHelpers.findDescendant(of: window, role: kAXTableRole, maxDepth: 6),
+                  let children: [AXUIElement] = AXHelpers.getAttribute(table, kAXChildrenAttribute) else { return nil }
+            let rows = children.filter { AXHelpers.getRole($0) == kAXRowRole }
+            if rows.isEmpty {
+                let labels = AXHelpers.findAllDescendants(of: window, role: kAXStaticTextRole, maxDepth: 6)
+                // The count label is localized ("0 markers"), but always starts with the number.
+                guard labels.contains(where: {
+                    AXValueExtractors.extractTextValue($0)?.range(of: #"^0\s"#, options: .regularExpression) != nil
+                }) else { return nil }
+            }
+            var markers: [MarkerState] = []
+            for (index, row) in rows.enumerated() {
+                let position = AXHelpers.findAllDescendants(of: row, role: kAXSliderRole, maxDepth: 3)
+                    .prefix(4).compactMap { AXValueExtractors.extractSliderValue($0).flatMap(Int.init(exactly:)) }
+                guard position.count == 4 else { return nil }
+                let name = AXHelpers.findAllDescendants(of: row, role: kAXCellRole, maxDepth: 2)
+                    .compactMap(AXHelpers.getDescription).first { !$0.isEmpty } ?? ""
+                markers.append(MarkerState(id: index, name: name, position: position.map(String.init).joined(separator: " ")))
+            }
+            return count == nil || markers.count == count ? markers : nil
+        }
+        return markers.map(Result.success) ?? .failure(AXFailure("Could not read the full Marker List"))
+    }
+
     private func getMixerState() -> ChannelResult {
         guard let mixer = AXLogicProElements.getMixerArea() else {
             return .error("Cannot locate mixer — is it visible?")
         }
         let strips = AXHelpers.getChildren(mixer)
-        let channelStrips = strips.enumerated().map { index, strip in
-            Self.channelStripState(for: strip, index: index)
+        var states: [ChannelStripState] = []
+        for (index, strip) in strips.enumerated() {
+            guard let state = Self.channelStripState(
+                for: AXSnapshot.read(strip, depth: AXLogicProElements.stripDepth), index: index
+            ) else { return .error("Could not read mixer strip \(index). Try again.") }
+            states.append(state)
         }
-        return encodeResult(channelStrips)
+        return encodeResult(states)
     }
 
     private func getChannelStrip(params: [String: String]) -> ChannelResult {
@@ -795,69 +1295,183 @@ actor AccessibilityChannel: Channel {
         guard index >= 0 && index < strips.count else {
             return .error("Channel strip index \(index) out of range")
         }
-        return encodeResult(Self.channelStripState(for: strips[index], index: index))
+        let strip = AXSnapshot.read(strips[index], depth: AXLogicProElements.stripDepth)
+        return Self.channelStripState(for: strip, index: index).map(encodeResult)
+            ?? .error("Could not read mixer strip \(index). Try again.")
     }
 
     /// Read one channel strip. Shared by mixer.get_state and
     /// mixer.get_channel_strip so both resolve controls the same way.
-    private static func channelStripState(for strip: AXUIElement, index: Int) -> ChannelStripState {
-        let fader = AXLogicProElements.stripControl(
-            strip, role: kAXSliderRole, description: AXLogicProElements.StripControl.volume
-        )
-        let panKnob = AXLogicProElements.stripControl(
-            strip, role: kAXSliderRole, description: AXLogicProElements.StripControl.pan
-        )
-        let eqButton = AXLogicProElements.stripControl(
-            strip, role: kAXButtonRole, description: AXLogicProElements.StripControl.eq
-        )
+    static func channelStripState(for strip: AXSnapshot, index: Int) -> ChannelStripState? {
+        // The strip's own description can show other text (measured: "140 1 4"), but its name field
+        // always holds the track name.
+        let nameField = strip.children.first { $0.role == kAXTextFieldRole }
+        guard strip.isComplete, !strip.children.isEmpty, let name = nameField.map({ $0.value as? String }) ?? strip.description else {
+            return nil
+        }
+        let controls = strip.descendants
+        func control(_ role: String, _ label: AXLabel) -> AXSnapshot? {
+            controls.first { $0.role == role && label.matches($0.description) }
+        }
+        let fader = control(kAXSliderRole, AXLogicProElements.StripControl.volume)
+        let pan = control(kAXSliderRole, AXLogicProElements.StripControl.pan)
+        let eq = control(kAXButtonRole, AXLogicProElements.StripControl.eq)
         // Report in the units logic_mixer writes: volume 0-1 of the fader's travel
         // (plus Logic's dB readout), pan -1 (left) to 1 (right).
-        let faderRange = fader.flatMap(AXSteppedSlider.range) ?? 0...233
+        let faderRange = fader.flatMap { AXSteppedSlider.range(of: $0.element) } ?? 0...233
         return ChannelStripState(
             trackIndex: index,
-            name: AXHelpers.getDescription(strip),
-            volume: fader.flatMap(AXSteppedSlider.rawValue).map {
+            name: name,
+            volume: fader.flatMap { AXValueExtractors.number($0.value) }.map {
                 MixerScale.normalizedFader(position: $0, range: faderRange)
-            } ?? 0.0,
-            volumeDb: fader.flatMap { MixerScale.decibels(from: AXSteppedSlider.valueDescription($0)) }
+            },
+            volumeDb: fader.flatMap { MixerScale.decibels(from: $0.valueDescription) }
                 .map(MixerScale.formatDecibels),
-            pan: panKnob.flatMap(AXSteppedSlider.rawValue).map { MixerScale.normalizedPan(position: $0) } ?? 0.0,
-            eqEnabled: eqButton.flatMap { AXHelpers.getAttribute($0, kAXValueAttribute) } == "on"
+            pan: pan.flatMap { AXValueExtractors.number($0.value) }.map { MixerScale.normalizedPan(position: $0) },
+            eqEnabled: (eq?.value as? String).map(AXLabels.onState.matches),
+            plugins: try? readInserts(of: strip, named: "This strip").get().map(\.state)
         )
+    }
+
+    private typealias Insert = (slot: AXLogicProElements.PluginSlot, state: PluginSlotState)
+
+    /// Every loaded insert with its bypass state. One unreadable insert fails the whole read,
+    /// because dropping it would shift the slot numbers after it.
+    private static func readInserts(of strip: AXSnapshot, named name: String) -> Result<[Insert], AXFailure> {
+        switch AXLogicProElements.pluginSlots(in: strip) {
+        case .unreadable:
+            return .failure(AXFailure("\(name): could not read every insert, so slot numbers are not safe to use. Try again."))
+        case .hidden(let count):
+            return .failure(AXFailure("\(name) has \(count) plugin slot(s) whose names Logic hides because the insert area "
+                + "is collapsed. Make the Mixer taller so the inserts are visible."))
+        case .loaded(let slots):
+            let inserts = slots.compactMap { slot -> Insert? in
+                slot.isBypassed.map {
+                    (slot, PluginSlotState(index: slot.index, name: slot.name, isBypassed: $0))
+                }
+            }
+            guard inserts.count == slots.count else {
+                return .failure(AXFailure("\(name): could not read every insert's bypass state. Try again."))
+            }
+            return .success(inserts)
+        }
+    }
+
+    private func readInserts(track index: Int) -> Result<[Insert], AXFailure> {
+        Self.bounded {
+            bindStrip(track: index).flatMap {
+                Self.readInserts(of: AXSnapshot.read($0.strip, depth: AXLogicProElements.stripDepth), named: $0.name)
+            }
+        }
+    }
+
+    // MARK: - Plugins
+
+    private func listPlugins(params: [String: String]) -> ChannelResult {
+        guard let index = params["track_index"].flatMap(Int.init) else {
+            return .error("Missing or invalid 'track_index' parameter")
+        }
+        switch readInserts(track: index) {
+        case .success(let inserts): return encodeResult(inserts.map(\.state))
+        case .failure(let failure): return .error(failure.message)
+        }
+    }
+
+    private func setPluginBypass(params: [String: String]) async -> ChannelResult {
+        guard let index = params["track_index"].flatMap(Int.init) else {
+            return .error("Missing or invalid 'track_index' parameter")
+        }
+        guard let slotIndex = params["slot"].flatMap(Int.init) else {
+            return .error("Missing or invalid 'slot' parameter")
+        }
+        guard let desired = params["bypassed"].flatMap(Bool.init) else {
+            return .error("Missing or invalid 'bypassed' parameter")
+        }
+        let inserts: [Insert]
+        switch readInserts(track: index) {
+        case .success(let read): inserts = read
+        case .failure(let failure): return .error(failure.message)
+        }
+        guard inserts.indices.contains(slotIndex) else {
+            return .error("Track \(index) has \(inserts.count) loaded plugin(s); slot \(slotIndex) does not exist")
+        }
+        let (slot, state) = inserts[slotIndex]
+        if state.isBypassed != desired {
+            guard AXHelpers.performAction(slot.bypassCheckbox, kAXPressAction) else {
+                return .error("Failed to press bypass on \(slot.name)")
+            }
+        }
+        // Logic updates the checkbox's AXValue asynchronously after a press;
+        // reading it straight away returns the old state.
+        let settled = await AXHelpers.poll(seconds: 2) {
+            AXValueExtractors.extractCheckboxState(slot.bypassCheckbox) == desired ? true : nil
+        }
+        guard settled != nil else {
+            return .terminal("Could not confirm that bypass on \(slot.name) is \(desired). Read list_plugins before retrying.")
+        }
+        return encodeResult(PluginSlotState(index: slot.index, name: slot.name, isBypassed: desired))
     }
 
     private static let mixerClosedMessage =
         "Logic's Mixer is not open. Open it (press X in Logic) so its faders can be read and set."
 
-    private func setMixerValue(params: [String: String], target: MixerTarget) -> ChannelResult {
-        guard let indexStr = params["track"], let index = Int(indexStr) else {
-            return .error("Missing or invalid 'track' parameter")
-        }
+    /// The one mixer strip that belongs to a track, matched by a name no other track or strip has.
+    private struct BoundStrip {
+        /// "'Bass' (track 3)"
+        let name: String
+        let strip: AXUIElement
+        /// The strip again, or nil once the project, the track list or the Mixer changed.
+        let current: () -> AXUIElement?
+    }
+
+    private func bindStrip(track index: Int) -> Result<BoundStrip, AXFailure> {
         guard let window = AXLogicProElements.mainWindow(),
-              let mixer = AXLogicProElements.getMixerArea(in: window) else { return .error(Self.mixerClosedMessage) }
-        guard let rail = AXLogicProElements.getTrackHeaders(in: window) else {
-            return .error("Cannot locate Logic's track list")
+              let mixer = AXLogicProElements.getMixerArea(in: window) else {
+            return .failure(AXFailure(Self.mixerClosedMessage))
         }
-        let headers = AXHelpers.getChildren(rail)
+        guard let rail = AXLogicProElements.getTrackHeaders(in: window) else {
+            return .failure(AXFailure("Cannot locate Logic's track list"))
+        }
+        let rows = AXSnapshot.read(rail, depth: AXValueExtractors.headerDepth + 1).children
+        guard let trackNames = Self.trackNames(rows) else {
+            return .failure(AXFailure("Could not read every track's name. Try again."))
+        }
         guard let binding = MixerStripTarget.track(
-            index: index, trackNames: headers.map(AXValueExtractors.extractTrackName),
+            index: index, trackNames: trackNames,
             stripNames: AXHelpers.getChildren(mixer).map(AXLogicProElements.stripName)
         ) else {
-            return .error("Cannot match track \(index) to a unique mixer strip. Check logic://tracks and the Mixer in Tracks view.")
+            return .failure(AXFailure("Cannot match track \(index) to a unique mixer strip. Its name must differ from every other track's. Check logic://tracks and the Mixer in Tracks view."))
         }
-        let header = headers[index]
-        let name = "'\(binding.name)' (track \(index))"
-        let description = target == .volume
-            ? AXLogicProElements.StripControl.volume
-            : AXLogicProElements.StripControl.pan
-        let find = { () -> AXUIElement? in
+        let header = rows[index].element
+        let current = { () -> AXUIElement? in
             guard AXLogicProElements.isMainWindow(window) else { return nil }
             let rows = AXHelpers.getChildren(rail)
             guard rows.indices.contains(index), CFEqual(header, rows[index]),
-                  AXValueExtractors.extractTrackName(from: header) == binding.name,
-                  let strip = binding.resolve(in: AXHelpers.getChildren(mixer), name: AXLogicProElements.stripName)
+                  AXValueExtractors.trackName(in: AXSnapshot.read(header, depth: AXValueExtractors.headerDepth)) == binding.name
             else { return nil }
-            return AXLogicProElements.stripControl(strip, role: kAXSliderRole, description: description)
+            return binding.resolve(in: AXHelpers.getChildren(mixer), name: AXLogicProElements.stripName)
+        }
+        guard let strip = current() else {
+            return .failure(AXFailure("The track list or Mixer changed while track \(index) was being matched. Try again."))
+        }
+        return .success(BoundStrip(name: "'\(binding.name)' (track \(index))", strip: strip, current: current))
+    }
+
+    private func setMixerValue(params: [String: String], target: MixerTarget) -> ChannelResult {
+        guard let index = params["track"].flatMap(Int.init) else {
+            return .error("Missing or invalid 'track' parameter")
+        }
+        let bound: BoundStrip
+        switch Self.bounded({ bindStrip(track: index) }) {
+        case .success(let match): bound = match
+        case .failure(let failure): return .error(failure.message)
+        }
+        let name = bound.name
+        let description = target == .volume
+            ? AXLogicProElements.StripControl.volume
+            : AXLogicProElements.StripControl.pan
+        let find = {
+            bound.current().flatMap { AXLogicProElements.stripControl($0, role: kAXSliderRole, description: description) }
         }
         switch target {
         case .volume:
@@ -881,13 +1495,12 @@ actor AccessibilityChannel: Channel {
     private func setMasterVolume(params: [String: String]) -> ChannelResult {
         guard let window = AXLogicProElements.mainWindow(),
               let mixer = AXLogicProElements.getMixerArea(in: window) else { return .error(Self.mixerClosedMessage) }
-        let descriptions = AXHelpers.getChildren(mixer).map(AXHelpers.getDescription)
-        guard let binding = MixerStripTarget.master(descriptions: descriptions) else {
+        guard let binding = MixerStripTarget.master(names: AXHelpers.getChildren(mixer).map(AXLogicProElements.stripName)) else {
             return .error("Cannot identify a unique Master or Stereo Out strip in the Mixer")
         }
         let find = { () -> AXUIElement? in
             guard AXLogicProElements.isMainWindow(window),
-                  let strip = binding.resolve(in: AXHelpers.getChildren(mixer), name: AXHelpers.getDescription)
+                  let strip = binding.resolve(in: AXHelpers.getChildren(mixer), name: AXLogicProElements.stripName)
             else { return nil }
             return AXLogicProElements.stripControl(
                 strip, role: kAXSliderRole, description: AXLogicProElements.StripControl.volume
@@ -959,13 +1572,97 @@ actor AccessibilityChannel: Channel {
 
     // MARK: - Project
 
+    private static func lastProjectWrite(_ project: URL) -> Date? {
+        let alternatives = project.appendingPathComponent("Alternatives")
+        let folders = (try? FileManager.default.contentsOfDirectory(at: alternatives, includingPropertiesForKeys: nil)) ?? []
+        return folders.compactMap {
+            try? $0.appendingPathComponent("ProjectData").resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        }.max()
+    }
+
+    private static func activeProject() -> URL? {
+        AXLogicProElements.mainWindow().flatMap(AXLogicProElements.documentURL)
+    }
+
+    /// Press Edit > Undo or Redo. `.error` means no menu item was found, for example in a
+    /// language `AXLabels` does not know, so the keyboard shortcut may still be tried.
+    private func pressEditMenuItem(_ command: AXLabel) async -> ChannelResult {
+        guard let bar = AXLogicProElements.getMenuBar(),
+              let edit = AXHelpers.getChildren(bar).first(where: { AXLabels.editMenu.matches(AXHelpers.getTitle($0)) }) else {
+            return .error("Cannot find the Edit menu")
+        }
+        AXHelpers.performAction(edit, kAXPressAction)
+        usleep(150_000)
+        guard let menu = AXHelpers.getChildren(edit).first else { return .error("Cannot open the Edit menu") }
+        guard let item = AXHelpers.getChildren(menu).first(where: { command.isMenuCommand(AXHelpers.getTitle($0)) }) else {
+            AXHelpers.performAction(menu, kAXCancelAction)
+            usleep(300_000)
+            return .error("Cannot find Edit > \(command)")
+        }
+        let title = AXHelpers.getTitle(item) ?? command.description
+        let before = Self.undoHistory(in: menu)
+        guard (AXHelpers.getAttribute(item, kAXEnabledAttribute) as Bool?) ?? true,
+              AXHelpers.performAction(item, kAXPressAction) else {
+            AXHelpers.performAction(menu, kAXCancelAction)
+            return .terminal("Nothing to \(command.description.lowercased())")
+        }
+        // Logic moves the action to the other command once it is done.
+        let after = await AXHelpers.poll(seconds: 2) { () -> UndoHistory? in
+            let now = Self.undoHistory(in: menu)
+            return now != nil && now != before ? now : nil
+        }
+        usleep(300_000)  // let the menu finish closing; an immediate click elsewhere can be lost
+        if case .open(let dialog) = AXLogicProElements.dialogScan() {
+            return .terminal("Logic needs a response: \(AXLogicProElements.describeDialog(dialog))")
+        }
+        if after != nil { return .success("\(title): done, and Logic's Edit menu shows the change") }
+        let opposite = command == AXLabels.undo ? before?.canRedo : before?.canUndo
+        return opposite == false
+            ? .terminal("Pressed \(title), but Logic's Edit menu shows that nothing was done. Try again.")
+            : .unverified("Pressed \(title), but Logic's Edit menu reads the same as before, so this is not confirmed.")
+    }
+
+    private struct UndoHistory: Equatable {
+        let undo: String
+        let redo: String
+        let canUndo: Bool
+        let canRedo: Bool
+    }
+
+    /// What the first two items of the Edit menu offer to undo and redo.
+    private static func undoHistory(in menu: AXUIElement) -> UndoHistory? {
+        let items = AXHelpers.getChildren(menu).prefix(2)
+        guard items.count == 2, let undo = AXHelpers.getTitle(items[0]), let redo = AXHelpers.getTitle(items[1]),
+              let canUndo: Bool = AXHelpers.getAttribute(items[0], kAXEnabledAttribute),
+              let canRedo: Bool = AXHelpers.getAttribute(items[1], kAXEnabledAttribute) else { return nil }
+        return UndoHistory(undo: undo, redo: redo, canUndo: canUndo, canRedo: canRedo)
+    }
+
+    /// The project's path, or its name when Logic gives no path.
+    private func getProjectIdentity() -> ChannelResult {
+        guard let project = ProjectWindow.trackWindow.flatMap(AXLogicProElements.projectIdentity) else {
+            return .error("Cannot identify the active project")
+        }
+        return .success(project.cacheKey)
+    }
+
     private func getProjectInfo() -> ChannelResult {
         guard let window = AXLogicProElements.mainWindow() else {
             return .error("Cannot locate Logic Pro main window")
         }
-        let title = AXHelpers.getTitle(window) ?? "Unknown"
         var info = ProjectInfo()
-        info.name = title
+        let document = AXLogicProElements.documentURL(of: window)
+        guard let name = AXLogicProElements.projectIdentity(of: window)?.name ?? AXHelpers.getTitle(window) else {
+            return .error("Logic did not give the project's name")
+        }
+        info.name = name
+        info.filePath = document?.path
+        info.trackCount = AXLogicProElements.getTrackHeaders(in: window).flatMap(AXHelpers.getChildCount)
+        info.tempo = AXLogicProElements.findTempoSlider(in: window).flatMap(AXValueExtractors.extractSliderValue)
+        info.timeSignature = AXLogicProElements.timeSignature(in: window)
+        if let document, AXLogicProElements.hasUnsavedChanges(window) == false {
+            info.sampleRate = ProjectFile.sampleRate(at: document)
+        }
         info.lastUpdated = Date()
         return encodeResult(info)
     }

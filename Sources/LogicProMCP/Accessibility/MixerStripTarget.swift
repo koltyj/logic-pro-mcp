@@ -13,12 +13,12 @@ struct MixerStripTarget {
         return Self(index: index, name: name, count: stripNames.count)
     }
 
-    static func master(descriptions: [String?]) -> Self? {
-        let labels = descriptions.map { $0?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
-        let preferred = labels.contains("master") ? "master" : "stereo out"
-        let matches = labels.indices.filter { labels[$0] == preferred }
-        guard matches.count == 1, let index = matches.first, let name = descriptions[index] else { return nil }
-        return Self(index: index, name: name, count: descriptions.count)
+    static func master(names: [String?]) -> Self? {
+        let named = { (label: AXLabel) in names.indices.filter { label.matches(names[$0]) } }
+        let masters = named(AXLabels.masterStrip)
+        let matches = masters.isEmpty ? named(AXLabels.stereoOutStrip) : masters
+        guard matches.count == 1, let index = matches.first, let name = names[index] else { return nil }
+        return Self(index: index, name: name, count: names.count)
     }
 
     func resolve<Strip>(in strips: [Strip], name readName: (Strip) -> String?) -> Strip? {

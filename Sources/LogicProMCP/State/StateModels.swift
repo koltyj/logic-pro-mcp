@@ -4,13 +4,12 @@ import Foundation
 struct TransportState: Sendable, Codable {
     var isPlaying: Bool = false
     var isRecording: Bool = false
-    var isPaused: Bool = false
     var isCycleEnabled: Bool = false
     var isMetronomeEnabled: Bool = false
     var tempo: Double = 120.0
-    var position: String = "1.1.1.1"  // Bar.Beat.Division.Tick
-    var timePosition: String = "00:00:00.000"
-    var sampleRate: Int = 44100
+    /// Bar.Beat, then .Division and .Tick when Logic shows them. Nil when it shows no position.
+    var position: String?
+    var timePosition: String?
     var lastUpdated: Date = .distantPast
 }
 
@@ -31,12 +30,15 @@ struct TrackState: Sendable, Codable, Identifiable {
     let id: Int          // 0-based index
     var name: String
     var type: TrackType
-    var isMuted: Bool = false
-    var isSoloed: Bool = false
-    var isArmed: Bool = false
+    // Nil when the header hides the control or Logic gave no usable value for it.
+    var isMuted: Bool?
+    var isSoloed: Bool?
+    var isArmed: Bool?
     var isSelected: Bool = false
-    var volume: Double = 0.0   // dB, 0 = unity
-    var pan: Double = 0.0      // -1.0 (L) to 1.0 (R)
+    /// Logic's own readout of the header's fader, e.g. "-0.1 dB".
+    var volumeDb: String?
+    /// -1.0 (hard left) to 1.0 (hard right).
+    var pan: Double?
     /// Palette position (1-96) this server last assigned. Logic does
     /// not expose track color to Accessibility, so nil means "not set by us".
     var color: Int?
@@ -55,24 +57,15 @@ struct ChannelStripState: Sendable, Codable {
     /// position in the mixer, not an index into the track list.
     var name: String?
     /// 0.0-1.0 across the fader's travel, the unit logic_mixer set_volume takes.
-    var volume: Double = 0.0
+    /// Nil, like the values below, when the strip has no such control or it could not be read.
+    var volume: Double?
     /// Logic's own readout of the fader, e.g. "-3.0 dB" or "-inf dB".
     var volumeDb: String?
     /// -1.0 (hard left) to 1.0 (hard right), the unit logic_mixer set_pan takes.
-    var pan: Double = 0.0
-    var sends: [SendState] = []
-    var input: String?
-    var output: String?
-    var eqEnabled: Bool = false
-    var plugins: [PluginSlotState] = []
-}
-
-/// A send on a channel strip.
-struct SendState: Sendable, Codable {
-    var index: Int
-    var destination: String
-    var level: Double
-    var isPreFader: Bool
+    var pan: Double?
+    var eqEnabled: Bool?
+    /// Nil when Logic hides the inserts or one of them could not be read.
+    var plugins: [PluginSlotState]?
 }
 
 /// A plugin slot.
@@ -82,18 +75,6 @@ struct PluginSlotState: Sendable, Codable {
     var isBypassed: Bool
 }
 
-/// Region info.
-struct RegionState: Sendable, Codable, Identifiable {
-    let id: String
-    var name: String
-    var trackIndex: Int
-    var startPosition: String   // Bar.Beat
-    var endPosition: String
-    var length: String
-    var isSelected: Bool = false
-    var isLooped: Bool = false
-}
-
 /// Marker info.
 struct MarkerState: Sendable, Codable, Identifiable {
     let id: Int
@@ -101,23 +82,17 @@ struct MarkerState: Sendable, Codable, Identifiable {
     var position: String
 }
 
-/// Automation mode.
-enum AutomationMode: String, Sendable, Codable {
-    case off
-    case read
-    case touch
-    case latch
-    case write
-}
-
 /// Project-level info.
 struct ProjectInfo: Sendable, Codable {
     var name: String = ""
-    var sampleRate: Int = 44100
-    var bitDepth: Int = 24
-    var tempo: Double = 120.0
-    var timeSignature: String = "4/4"
-    var trackCount: Int = 0
+    /// From the project file, so only when the project has no unsaved changes. Nil when unknown.
+    var sampleRate: Int?
+    /// Nil when Logic shows no tempo.
+    var tempo: Double?
+    /// Nil when the Control Bar hides it.
+    var timeSignature: String?
+    /// Nil when the track list was not found.
+    var trackCount: Int?
     var filePath: String?
     var lastUpdated: Date = .distantPast
 }
