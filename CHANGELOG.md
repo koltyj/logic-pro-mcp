@@ -4,6 +4,7 @@
 
 ### Fixed
 
+- `logic_organize` recognizes numbered studio abbreviations and shared export prefixes, keeps take and stereo labels distinct, and leaves conflicting instruments unstacked. It closes new stacks on the first run and skips colors already assigned by the server. If a step fails, the report lists skipped work and the visible tracks Logic returns.
 - `logic_tracks` mute, solo and arm set the state you ask for. They used to toggle it, so "unmute track 3" could mute it. If the current state can't be read, they return an error instead of guessing. (#39)
 - `install.sh` piped through `curl | bash` always takes the checksummed release download. It used to fall back to the parent of the current folder and could build and `sudo install` whatever Swift package was there. (#40)
 
