@@ -345,8 +345,11 @@ enum AXLogicProElements {
     }
 
     /// Whether a strip belongs to a track stack: only those carry this button (measured on Logic 13).
-    static func isStackStrip(_ strip: AXUIElement) -> Bool {
-        AXHelpers.getChildren(strip).contains {
+    static func isStackStrip(_ strip: AXUIElement) -> Bool { stackButton(strip) != nil }
+
+    /// Opens or closes the stack.
+    static func stackButton(_ strip: AXUIElement) -> AXUIElement? {
+        AXHelpers.getChildren(strip).first {
             AXLabels.trackStack.matches(AXHelpers.getDescription($0)) && AXHelpers.getRole($0) == kAXButtonRole
         }
     }

@@ -112,8 +112,8 @@ public enum LogicProTools {
             arm, set_color, and track stacks (create_stack, flatten_stack, stack_add, stack_remove). \
             Track indexes are 0-based, top to bottom; read logic://tracks first to get them. To clean \
             up a whole session at once, use logic_organize instead. delete removes the track and its \
-            regions. delete and duplicate refuse track stacks. flatten_stack, stack_add and stack_remove refuse summing stacks, because \
-            ungrouping one can cost its channel strip and plug-ins. Color and stack commands bring \
+            regions. delete and duplicate refuse track stacks. flatten_stack, stack_add and stack_remove work only on \
+            folder stacks and refuse summing stacks. Color and stack commands bring \
             Logic to the front.
             """,
         inputSchema: schema(

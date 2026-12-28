@@ -39,7 +39,7 @@
 - `logic://transport/state` reads play, record, tempo and position from Logic 13's Control Bar.
 - Creating, duplicating and deleting tracks brings Logic to the front first, because Logic disables those menu commands in the background.
 - Undo and redo fall back to Cmd+Z and Shift+Cmd+Z when Logic's Edit menu is not in English. In English they are confirmed from the Edit menu.
-- flatten_stack, stack_add and stack_remove work only on a stack that is proven to be a folder stack, because flattening a summing stack can cost its plug-ins. The only proof is the stack's own track header, checked again right before flattening. If that doesn't settle it, the commands say what to do next and change nothing. stack_add and stack_remove leave other open stacks open.
+- flatten_stack, stack_add and stack_remove work only on a stack that is proven to be a folder stack. Flattening a summing stack removes only its grouping: the bus, plug-ins, fader, sends and routing stay, and one Undo restores the group. The only proof is the stack's own track header, checked again right before flattening. If that doesn't settle it, the commands say what to do next and change nothing. No other stack is opened or closed, and a refusal leaves the stack itself open or closed as it was. stack_add and stack_remove refuse stacks inside stacks.
 - `logic://mixer` names strips by their name field. In a large project Logic described some strips with numbers, so 17 of 63 had wrong names, and set_master_volume could not find the master.
 - Closing stacks, mute, solo and arm work on tracks scrolled out of view. The server used to click where the track would have been. No click is sent when another app's window, such as a macOS permission prompt, is at that spot.
 - stack_add and stack_remove work on the last stack in the project.
@@ -109,7 +109,7 @@
 - `logic_organize`: one call renames, colors and stacks a whole session. It sorts tracks into groups by name (drums, bass, vocals, guitars, keys, orchestral, synths, fx, other), cleans bounce clutter from names, gives each group a palette color, and stacks every group of 2 or more loose tracks (tracks in the "other" group are colored but not stacked). Supports `dry_run`, per-track name and group overrides, per-group colors, and folder or summing stacks.
 - `logic_tracks set_color` is implemented. It colors one or many tracks through Track > Assign Track Color. It used to always return an error.
 - `logic_tracks create_stack`: folder or summing stacks from a list of tracks, with an optional name.
-- `logic_tracks flatten_stack`, `stack_add` and `stack_remove`. Add and remove rebuild folder stacks. All three refuse summing stacks, so their channel strip and plugins are never deleted.
+- `logic_tracks flatten_stack`, `stack_add` and `stack_remove`. Add and remove rebuild folder stacks. All three refuse summing stacks, so their grouping is never lost.
 - `use_selection: true` on `set_color` and `create_stack` to act on the tracks already selected in Logic.
 - `logic://tracks` now reports `color`, `isStack` and Logic's track `number` for each track.
 

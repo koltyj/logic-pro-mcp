@@ -2,7 +2,7 @@ import ApplicationServices
 import XCTest
 @testable import LogicProMCP
 
-/// Flattening a summing stack deletes its channel strip and plug-ins, so a stack is a folder only
+/// Flattening a summing stack removes its grouping, so a stack is a folder only
 /// when its own header proves it. The headers are the ones recorded in Logic 13.
 final class StackKindTests: XCTestCase {
     private func control(_ role: String, _ description: String?, reads: String? = nil) -> AXSnapshot {

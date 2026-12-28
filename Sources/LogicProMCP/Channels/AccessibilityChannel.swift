@@ -30,7 +30,7 @@ actor AccessibilityChannel: Channel {
     /// Reads of many elements, with the seconds each may take in total.
     private static let readLimits: [String: Double] = [
         "transport.get_state": 3, "project.get_info": 5, "project.get_identity": 3, "track.get_tracks": 20, "track.get_selected": 20,
-        "track.get_stack_kind": 20, "mixer.get_state": 30, "mixer.get_channel_strip": 10, "plugin.list": 20,
+        "mixer.get_state": 30, "mixer.get_channel_strip": 10, "plugin.list": 20,
     ]
 
     func execute(operation: String, params: [String: String]) async -> ChannelResult {
@@ -41,7 +41,7 @@ actor AccessibilityChannel: Channel {
             }
         }
         if ProjectWindow.target == nil,
-           ["track.rename", "track.set_color", "track.create_stack", "track.close_stacks", "track.read_closed", "track.flatten_stack"].contains(operation) {
+           ["track.rename", "track.set_color", "track.create_stack", "track.close_stacks", "track.read_stack", "track.flatten_stack"].contains(operation) {
             let original: ProjectWindow
             do { original = try await ProjectWindow.checked() }
             catch { return .error(error.rawValue) }
@@ -59,7 +59,6 @@ actor AccessibilityChannel: Channel {
         case "project.get_identity": getProjectIdentity()
         case "track.get_tracks": getTracks()
         case "track.get_selected": getSelectedTrack()
-        case "track.get_stack_kind": getStackKind(params: params)
         case "mixer.get_state": getMixerState()
         case "mixer.get_channel_strip": getChannelStrip(params: params)
         case "plugin.list": listPlugins(params: params)
@@ -162,8 +161,8 @@ actor AccessibilityChannel: Channel {
             return await createTrackStack(params: params)
         case "track.flatten_stack":
             return await flattenTrackStack(params: params)
-        case "track.read_closed":
-            return await readWithStacksClosed()
+        case "track.read_stack":
+            return await readStack(params: params)
         case "track.close_stacks":
             return await closeStacks()
 
@@ -1122,81 +1121,77 @@ actor AccessibilityChannel: Channel {
         return encodeResult(StackResult(stackIndex: stackIndex, kind: kindLabel, tracks: rows, name: params["name"]))
     }
 
-    /// See `StackKind`. Mixer strips and menu states are not used: neither proves which stack they
-    /// belong to, and the menu's depended on the selection route.
-    private static func stackKind(at index: Int, in rows: [AXSnapshot]) -> Result<StackKind, AXFailure> {
-        let headers = rows.map { StackKind.Header($0, size: AXHelpers.frame($0.element)?.size) }
-        let others = headers.indices.filter { $0 != index }.map { headers[$0] }
-        return StackKind.of(headers[index], among: others).mapError {
-            AXFailure("Could not prove that stack \(index) is a folder stack, so nothing was changed. \($0.message)")
+    /// The track list for `StackList`. Mixer strips and menu states are not used to tell stacks apart:
+    /// neither proves which stack they belong to, and the menu's depended on the selection route.
+    private static func stackList() -> Result<[StackList.Row], AXFailure> {
+        bounded {
+            guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(noTrackList)) }
+            return stackList(rows)
         }
     }
 
-    private func getStackKind(params: [String: String]) -> ChannelResult {
+    private static func stackList(_ rows: [AXSnapshot]) -> Result<[StackList.Row], AXFailure> {
+        var list: [StackList.Row] = []
+        for (index, row) in rows.enumerated() {
+            guard let number = AXValueExtractors.trackNumber(fromHeaderDescription: row.description),
+                  let name = AXValueExtractors.trackName(in: row), let isStack = AXValueExtractors.stackState(row) else {
+                return .failure(AXFailure("Could not read track \(index). Try again."))
+            }
+            var item = StackList.Row(number: number, name: name, header: .init(row, size: AXHelpers.frame(row.element)?.size))
+            if isStack {
+                guard let arrow = row.children.first(where: { $0.role == kAXDisclosureTriangleRole }),
+                      let value = arrow.value as? NSNumber, let frame = AXHelpers.frame(arrow.element) else {
+                    return .failure(AXFailure("Cannot read the stack arrow of track \(index). Try again."))
+                }
+                item.arrow = .init(x: frame.minX, isOpen: value.intValue == 1)
+            }
+            list.append(item)
+        }
+        return .success(list)
+    }
+
+    /// Open or close a stack, then wait until the track list reads the same twice: Logic adds and
+    /// removes the rows after the arrow has changed, and a read in between fails.
+    private func setStackAndSettle(number: Int, open: Bool) async -> String? {
+        if let problem = await setStack(number: number, open: open) { return problem }
+        var previous: [Int]?
+        _ = await AXHelpers.poll(seconds: 2) { () -> Bool? in
+            let numbers = (try? Self.stackList().get())?.map(\.number)
+            defer { previous = numbers }
+            return numbers != nil && numbers == previous ? true : nil
+        }
+        return nil
+    }
+
+    private func readStack(params: [String: String]) async -> ChannelResult {
         guard let index = params["index"].flatMap(Int.init) else {
             return .error("Missing or invalid 'index' parameter")
         }
-        guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .error(Self.noTrackList) }
-        guard rows.indices.contains(index), AXValueExtractors.stackState(rows[index]) == true else {
-            return .error("Track \(index) is not a track stack")
+        switch Self.stackList() {
+        case .failure(let failure): return .error(failure.message)
+        case .success(let rows):
+            guard rows.indices.contains(index), params["number"] == String(rows[index].number), params["name"] == rows[index].name else {
+                return .error("Track \(index) is no longer the same stack, so nothing was changed. Read logic://tracks and try again.")
+            }
         }
-        switch Self.stackKind(at: index, in: rows) {
-        case .success(let kind): return .success("{\"index\":\(index),\"kind\":\"\(kind.rawValue)\"}")
+        let adding = (params["adding"] ?? "").split(separator: ",").compactMap { Int($0) }
+        switch await StackList.contents(of: index, adding: adding, read: { Self.stackList() }, setOpen: setStackAndSettle) {
+        case .success(let contents): return encodeResult(contents)
         case .failure(let failure): return .error(failure.message)
         }
     }
 
-    /// Close every open stack, so each stack's tracks show up as a gap in
-    /// Logic's track numbers. The arrow ignores AXPress (measured on Logic 13),
-    /// so this clicks it.
+    /// Close every open stack. The arrow ignores AXPress (measured on Logic 13), so this clicks it.
     private func closeStacks() async -> ChannelResult {
-        let (closed, problem) = await closeOpenStacks()
-        return problem.map { .error($0) } ?? .success("{\"closed\":\(closed.count)}")
-    }
-
-    private struct OpenStack {
-        let number: Int
-        let name: String
-    }
-
-    /// Close every open stack. Returns the ones it closed, and why it stopped, if it did.
-    private func closeOpenStacks() async -> (closed: [OpenStack], problem: String?) {
-        var closed: [OpenStack] = []
-        for _ in 0..<100 {
+        for closed in 0..<100 {
             switch Self.openStack() {
-            case .failure(let failure): return (closed, failure.message)
-            case .success(nil): return (closed, nil)
+            case .failure(let failure): return .error(failure.message)
+            case .success(nil): return .success("{\"closed\":\(closed)}")
             case .success(let stack?):
-                if let problem = await setStack(number: stack.number, open: false) { return (closed, problem) }
-                closed.append(stack)
+                if let problem = await setStack(number: stack, open: false) { return .error(problem) }
             }
         }
-        return (closed, "Could not close all track stacks")
-    }
-
-    /// The track list as it reads with every stack closed, so each stack's tracks show up as a gap in
-    /// the numbers. Stacks that were open are open again afterwards.
-    private func readWithStacksClosed() async -> ChannelResult {
-        let (closed, problem) = await closeOpenStacks()
-        let result: ChannelResult
-        if let problem {
-            result = .error(problem)
-        } else {
-            switch AXReadBudget.run(seconds: 20, getTracks) {
-            case .success(let tracks): result = tracks
-            case .failure(let exhausted): result = .error(exhausted.message)
-            }
-        }
-        var stillClosed: [String] = []
-        for stack in closed where await setStack(number: stack.number, open: true) != nil {
-            stillClosed.append("track number \(stack.number) ('\(stack.name)')")
-        }
-        guard stillClosed.isEmpty else {
-            let reason = result.isSuccess ? "" : "\(result.message). "
-            return .error("\(reason)These stacks were open before and could not be opened again: "
-                + "\(stillClosed.joined(separator: ", ")). Open them in Logic. Nothing else was changed.")
-        }
-        return result
+        return .error("Could not close all track stacks")
     }
 
     /// Open or close the stack with this track number. Returns why it could not, or nil.
@@ -1211,15 +1206,16 @@ actor AccessibilityChannel: Channel {
             return "Could not find the stack to \(verb)"
         }
         let wanted = open ? 1 : 0
+        if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == wanted { return nil }
         guard await ProcessUtils.ensureLogicFrontmost() else {
             return "Could not bring Logic Pro to the front to \(verb) a track stack"
         }
         if let failure = await ProjectWindow.writeError() { return failure }
-        if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == wanted { return nil }
         // Some Logic versions take AXPress here; Logic 13 needs a real click.
         AXHelpers.performAction(arrow, kAXPressAction)
         do { try await Task.sleep(for: .milliseconds(100)) } catch { return "Cancelled" }
-        if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue != wanted, let problem = await Self.click(arrow) {
+        if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue != wanted, let problem = await Self.click(arrow),
+           await !pressStackButton(number: number) {
             return "Could not \(verb) a track stack: \(problem)"
         }
         let changed = await AXHelpers.poll(seconds: 2) {
@@ -1228,12 +1224,25 @@ actor AccessibilityChannel: Channel {
         return changed ? nil : "Clicked a track stack's arrow but the stack did not \(verb)"
     }
 
+    /// Open or close a stack with the button on its Mixer strip, which needs no room on screen. Closing
+    /// a stack can make the Mixer grow until no arrow in the track list can be clicked (measured on Logic 13).
+    private func pressStackButton(number: Int) async -> Bool {
+        if await ProjectWindow.writeError() != nil { return false }
+        let button = AXReadBudget.search { () -> AXUIElement? in
+            guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow),
+                  let row = rows.firstIndex(where: { AXValueExtractors.trackNumber(fromHeaderDescription: $0.description) == number }),
+                  case .matched(_, let strips) = Self.matchMixer(rows), let strip = strips[row] else { return nil }
+            return AXLogicProElements.stackButton(strip)
+        }
+        return button.map { AXHelpers.performAction($0, kAXPressAction) } ?? false
+    }
+
     static func hasOpenStacks() -> Bool? {
         try? openStack().get() != nil
     }
 
-    /// The first open stack.
-    private static func openStack() -> Result<OpenStack?, AXFailure> {
+    /// The track number of the first open stack.
+    private static func openStack() -> Result<Int?, AXFailure> {
         bounded {
             guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(noTrackList)) }
             for row in rows {
@@ -1245,7 +1254,7 @@ actor AccessibilityChannel: Channel {
                     guard let number = AXValueExtractors.trackNumber(fromHeaderDescription: row.description) else {
                         return .failure(AXFailure("Cannot read a stack's track number"))
                     }
-                    return .success(OpenStack(number: number, name: AXValueExtractors.trackName(in: row) ?? ""))
+                    return .success(number)
                 }
             }
             return .success(nil)
@@ -1256,6 +1265,20 @@ actor AccessibilityChannel: Channel {
         guard let indexStr = params["index"], let index = Int(indexStr) else {
             return .error("Missing or invalid 'index' parameter")
         }
+        let opened: StackList.Row?
+        switch await StackList.proveFolder(at: index, read: { Self.stackList() }, setOpen: setStackAndSettle) {
+        case .success(let stack): opened = stack
+        case .failure(let failure): return .error(failure.message)
+        }
+        let result = await flattenFolder(at: index, params: params)
+        // After a failure, close it again if it is still there.
+        guard let opened, !result.isSuccess, case .success(let now) = Self.stackList(),
+              now.contains(where: { $0.number == opened.number && $0.name == opened.name && $0.arrow != nil }),
+              let left = await StackList.putBack(opened, open: false, setOpen: setStackAndSettle) else { return result }
+        return .error("\(StackList.sentence(result.message)) \(left)")
+    }
+
+    private func flattenFolder(at index: Int, params: [String: String]) async -> ChannelResult {
         guard let window = ProjectWindow.trackWindow else {
             return .error("Cannot locate Logic's project window")
         }
@@ -1292,9 +1315,8 @@ actor AccessibilityChannel: Channel {
                       params["name"].map({ $0 == AXValueExtractors.trackName(in: rows[index]) }) ?? true else {
                     return .failure(AXFailure("Track \(index) is no longer the same stack, so nothing was changed. Read logic://tracks and try again."))
                 }
-                return Self.stackKind(at: index, in: rows).flatMap {
-                    $0 == .folder ? .success(command) : .failure(AXFailure(
-                        "Track \(index) is a summing stack, so nothing was changed. Flattening it can cost its channel strip and plug-ins; do it in Logic if you mean to."))
+                return Self.stackList(rows).flatMap { list in
+                    StackList.refusal(at: index, in: list).map { .failure(AXFailure($0.message)) } ?? .success(command)
                 }
             }
         }

@@ -139,11 +139,6 @@ struct TrackDispatcher {
             case .success(let parsed): index = parsed
             case .failure(let message): return error(message)
             }
-            let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(index)])
-            guard kind.isSuccess else { return error(kind.message) }
-            guard kind.message.contains("\"folder\"") else {
-                return error("Track \(index) is a summing stack, so nothing was changed. Flattening it can cost its channel strip and plug-ins; do it in Logic if you mean to.")
-            }
             let result = await router.route(operation: "track.flatten_stack", params: ["index": String(index)])
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
@@ -263,7 +258,7 @@ struct TrackDispatcher {
     /// Logic has no command that moves a track into or out of a stack, so this
     /// flattens the folder stack and stacks the new set of tracks again. It works
     /// in Logic's track numbers, which stay put while stacks open and close.
-    /// Summing stacks are refused: flattening one can cost its channel strip and plug-ins.
+    /// Summing stacks are refused: they would come back as folder stacks.
     private static func changeStackMembers(
         stack: Int,
         adding: [Int],
@@ -288,47 +283,31 @@ struct TrackDispatcher {
         let addNumbers = adding.compactMap { before[$0].number }
         let removeNumbers = removing.compactMap { before[$0].number }
 
-        // Settle this first, while the stacks are as the user left them.
-        let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(stack)])
-        guard kind.isSuccess else { return error(kind.message) }
-        guard kind.message.contains("\"folder\"") else {
-            return error("Stack \(stack) is a summing stack, so nothing was changed. Rebuilding it can cost its channel strip and plug-ins; drag its tracks in or out in Logic.")
-        }
-
-        let read = await router.route(operation: "track.read_closed")
+        // A refusal here leaves every stack open or closed as it was.
+        let read = await router.route(operation: "track.read_stack", params: [
+            "index": String(stack), "number": String(stackNumber), "name": before[stack].name,
+            "adding": addNumbers.map(String.init).joined(separator: ","),
+        ])
         guard read.isSuccess else { return error(read.message) }
-        guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(read.message.utf8)) else {
-            return error("Could not read the track list")
-        }
-        guard let closedRow = tracks.firstIndex(where: { $0.number == stackNumber }) else {
-            return error("Could not find stack \(stack) with the stacks closed. Nothing was changed.")
-        }
-        // A closed stack's tracks are the numbers it skips. Those of the last stack show only while it
-        // is open, so they are counted again once it is flat.
-        let contents = SessionOrganizer.stackContents(tracks, lastNumber: before.compactMap(\.number).max() ?? 0)
-        let isLast = closedRow == tracks.count - 1
-        let members = contents[stackNumber]
-        guard isLast || members != nil else {
+        guard let contents = try? JSONDecoder().decode(StackList.Contents.self, from: Data(read.message.utf8)),
+              contents.first <= contents.last else {
             return error("Could not count the tracks in stack \(stack)")
         }
+        let members = contents.first...contents.last
         func row(_ number: Int) -> String {
             before.firstIndex { $0.number == number }.map { "Track \($0) ('\(before[$0].name)')" } ?? "Track number \(number)"
         }
-        if let outsider = removeNumbers.first(where: { members?.contains($0) != true }) {
+        if let outsider = removeNumbers.first(where: { !members.contains($0) }) {
             return error("\(row(outsider)) is not in stack \(stack). Open the stack in Logic and read logic://tracks for the indices of its tracks.")
         }
-        if let taken = addNumbers.first(where: { number in contents.values.contains { $0.contains(number) } }) {
+        if let taken = contents.taken.first {
             return error("\(row(taken)) is already in a stack. Take it out with stack_remove first.")
         }
-        func rebuilt(_ members: ClosedRange<Int>) -> [Int]? {
-            SessionOrganizer.rebuildNumbers(
-                stack: stackNumber, contents: members, adding: addNumbers, removing: removeNumbers
-            )
-        }
-        if let members, rebuilt(members) == nil {
+        guard let newNumbers = SessionOrganizer.rebuildNumbers(
+            stack: stackNumber, contents: members, adding: addNumbers, removing: removeNumbers
+        ) else {
             return error("That would leave stack \(stack) empty. Use flatten_stack to remove the stack.")
         }
-        // Opening the stacks again can leave other rows visible, for example with stacks inside stacks.
         let reopened: [TrackState]
         switch await refreshTracks(router: router, cache: cache) {
         case .success(let fresh): reopened = fresh
@@ -347,12 +326,6 @@ struct TrackDispatcher {
         switch await refreshTracks(router: router, cache: cache) {
         case .success(let fresh): loose = fresh
         case .failure(let message): return error("Flattened stack \(stack) but could not read the tracks again: \(message)")
-        }
-        // Flattening removed the stack's own track, so the last member's number is one lower now.
-        let lastLoose = (loose.compactMap(\.number).max() ?? 0) + 1
-        let finalMembers = isLast && lastLoose > stackNumber ? (stackNumber + 1)...lastLoose : members
-        guard let newNumbers = finalMembers.flatMap(rebuilt) else {
-            return error("Flattened stack \(stack) but could not count its tracks. They are loose, in their original order.")
         }
         let rows = newNumbers.compactMap { number in loose.firstIndex { $0.number == number } }
         guard rows.count == newNumbers.count else {

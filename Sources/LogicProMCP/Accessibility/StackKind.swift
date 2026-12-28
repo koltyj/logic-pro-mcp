@@ -4,9 +4,9 @@ import ApplicationServices
 ///
 /// The rule for "folder": the header shows nothing but the controls of a folder stack, and another
 /// header that is no larger shows Volume, Pan and Record Enable. Input Monitoring does not stand in
-/// for Record Enable. Anything else is refused. Do not loosen it: flattening a summing stack can cost
-/// its channel strip and plug-ins, and a refusal costs the user one click. Measured on Logic 13: a
-/// summing stack also has a pan control, Record Enable and Input Monitoring, but Logic can hide
+/// for Record Enable. Anything else is refused. Do not loosen it: a summing stack flattened or rebuilt
+/// by mistake loses its grouping, and a refusal costs the user one click. (Its bus, plug-ins, fader,
+/// sends and routing stay, and one Undo restores the group.) Measured on Logic 13: a summing stack also has a pan control, Record Enable and Input Monitoring, but Logic can hide
 /// those in every header, and drops controls in small ones.
 enum StackKind: String {
     case folder, summing
@@ -43,10 +43,18 @@ enum StackKind: String {
         (.volume, "Volume"), (.pan, "Pan"), (.recordEnable, "Record Enable"),
     ]
 
-    /// A failure says the one thing to do next.
-    static func of(_ stack: Header, among others: [Header]) -> Result<StackKind, AXFailure> {
+    /// Says the one thing to do next.
+    struct Refusal: Error {
+        let message: String
+        /// The stack's own header looks like a folder's, and only the other headers fall short.
+        let needsComparison: Bool
+    }
+
+    static func of(_ stack: Header, among others: [Header]) -> Result<StackKind, Refusal> {
         if !stack.controls.isDisjoint(with: [.pan, .recordEnable, .inputMonitoring]) { return .success(.summing) }
-        func refuse(_ next: String) -> Result<StackKind, AXFailure> { .failure(AXFailure(next)) }
+        func refuse(_ next: String, needsComparison: Bool = false) -> Result<StackKind, Refusal> {
+            .failure(Refusal(message: next, needsComparison: needsComparison))
+        }
 
         guard stack.isReadable, let size = stack.size else { return refuse("Logic did not answer for its whole track header. Try again.") }
         guard stack.controls.contains(.volume) else {
@@ -65,13 +73,13 @@ enum StackKind: String {
             return .success(.folder)
         }
         guard others.contains(where: { !$0.controls.contains(.arrow) }) else {
-            return refuse("Open a stack or show an audio track, so there is another track header to compare with, and try again.")
+            return refuse("Open a stack or show an audio track, so there is another track header to compare with, and try again.", needsComparison: true)
         }
         let missing = compared.filter { item in !others.contains { $0.controls.contains(item.control) } }.map(\.name)
         guard missing.isEmpty else {
-            return refuse("Turn on \(missing.joined(separator: " and ")) in Track > Configure Track Header and try again. If already on, show an audio track.")
+            return refuse("Turn on \(missing.joined(separator: " and ")) in Track > Configure Track Header and try again. If already on, show an audio track.", needsComparison: true)
         }
-        return refuse("Make its track header as large as the audio tracks' headers and try again.")
+        return refuse("Make its track header as large as the audio tracks' headers and try again.", needsComparison: true)
     }
 }
 
