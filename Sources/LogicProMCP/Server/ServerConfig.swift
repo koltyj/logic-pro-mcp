@@ -1,13 +1,8 @@
 import Foundation
 
 /// Central configuration for the Logic Pro MCP server.
-/// All tunables live here — ports, timeouts, poll intervals.
+/// All tunables live here — timeouts, poll intervals.
 struct ServerConfig: Sendable {
-    // MARK: - OSC
-    static let oscSendPort: UInt16 = 7001    // Server → Logic Pro
-    static let oscReceivePort: UInt16 = 7000 // Logic Pro → Server
-    static let oscHost = "127.0.0.1"
-
     // MARK: - MIDI
     static let virtualMIDISourceName = "LogicProMCP-Out"
     static let virtualMIDISinkName = "LogicProMCP-In"

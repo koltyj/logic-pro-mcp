@@ -40,8 +40,22 @@ final class PlayheadTests: XCTestCase {
         XCTAssertTrue(message.contains("division and tick"), message)
     }
 
-    func testAnUnreadPositionIsLeftOutOfTheResource() throws {
-        let json = String(decoding: try JSONEncoder().encode(TransportState()), as: UTF8.self)
-        XCTAssertFalse(json.contains("osition"), json)
+    /// A hidden tempo was reported as 120, and hidden or unread buttons as off.
+    func testWhatWasNotReadIsLeftOutOfTheResource() throws {
+        var unread = AXSnapshot(element: AXUIElementCreateSystemWide())
+        unread.children = ["Play", "Record", "Cycle", "Metronome Click"].map { name in
+            var box = AXSnapshot(element: unread.element)
+            (box.role, box.description) = (kAXCheckBoxRole, name)
+            return box
+        } + bar([("tempo", nil)]).children
+        for shown in [bar([]), unread] {
+            let state = AXValueExtractors.extractTransportState(from: shown)
+            let json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any]
+            XCTAssertEqual(json.map { Array($0.keys) }, ["lastUpdated"])
+        }
+        for index in unread.children.indices { unread.children[index].value = NSNumber(value: index == 4 ? 97 : index % 2) }
+        let read = AXValueExtractors.extractTransportState(from: unread)
+        XCTAssertEqual([read.isPlaying, read.isRecording, read.isCycleEnabled, read.isMetronomeEnabled], [false, true, false, true])
+        XCTAssertEqual(read.tempo, 97)
     }
 }

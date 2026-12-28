@@ -109,29 +109,24 @@ final class MixerSteppingTests: XCTestCase {
 
 final class MixerRoutingTests: XCTestCase {
     private func dispatch(_ command: String, _ params: [String: Value])
-        async -> (result: CallTool.Result, osc: (operation: String, params: [String: String])?,
-                  ax: (operation: String, params: [String: String])?) {
-        let osc = CapturingChannel(id: .osc)
+        async -> (result: CallTool.Result, ax: (operation: String, params: [String: String])?) {
         let ax = CapturingChannel(id: .accessibility)
         let router = ChannelRouter()
-        await router.register(osc)
         await router.register(ax)
         let result = await MixerDispatcher.handle(command: command, params: params, router: router, cache: StateCache())
-        return (result, await osc.lastCall, await ax.lastCall)
+        return (result, await ax.lastCall)
     }
 
-    func testVolumeNeverGoesThroughOSC() async {
+    func testVolumeReachesTheChannelThatReadsItBack() async {
         let call = await dispatch("set_volume", ["track": .int(1), "value": .double(0.5)])
         XCTAssertFalse(call.result.isError == true)
-        XCTAssertNil(call.osc, "volume was sent over OSC")
         XCTAssertEqual(call.ax?.operation, "mixer.set_volume")
         XCTAssertEqual(call.ax?.params, ["track": "1", "value": "0.5"])
     }
 
-    func testPanNeverGoesThroughOSC() async {
+    func testPanReachesTheChannelThatReadsItBack() async {
         let call = await dispatch("set_pan", ["track": .int(1), "value": .double(-0.25)])
         XCTAssertFalse(call.result.isError == true)
-        XCTAssertNil(call.osc, "pan was sent over OSC")
         XCTAssertEqual(call.ax?.operation, "mixer.set_pan")
     }
 

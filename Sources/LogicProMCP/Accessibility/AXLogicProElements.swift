@@ -18,9 +18,7 @@ enum AXLogicProElements {
     /// answers kAXErrorNoValue (-25212) and the project window reports
     /// `AXMain = false`, while `AXWindows` still lists it perfectly well.
     /// Every element finder in this file goes through here, so returning nil
-    /// in that state takes the whole Accessibility channel down — and because
-    /// the router falls through to a channel that cannot verify anything,
-    /// `set_tempo` then answers "sent via OSC" while the tempo never moves.
+    /// in that state takes the whole Accessibility channel down.
     /// Logic Pro not being frontmost is the normal case for a background
     /// server, so fall back rather than give up.
     static func mainWindow() -> AXUIElement? {
@@ -32,8 +30,7 @@ enum AXLogicProElements {
         // raises alerts on its own — "The last selected audio interface is not
         // available" appears at launch whenever an interface is unplugged — and
         // an alert takes focus with subrole AXDialog. Taking it at its word
-        // sent every lookup into a window with two labels and two buttons, and
-        // set_tempo answered "sent via OSC" for a tempo that never moved.
+        // sent every lookup into a window with two labels and two buttons.
         if let focused: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute),
            isProjectWindow(focused) {
             return focused

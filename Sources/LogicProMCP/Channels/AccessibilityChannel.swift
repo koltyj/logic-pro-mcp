@@ -610,7 +610,9 @@ actor AccessibilityChannel: Channel {
     private func getSelectedTrack() -> ChannelResult {
         guard let rows = AXLogicProElements.trackRows() else { return .error(Self.noTrackList) }
         switch Self.trackStates(rows) {
-        case .success(let tracks): return tracks.first(where: \.isSelected).map(encodeResult) ?? .error("No track is currently selected")
+        case .success(let tracks):
+            if let selected = tracks.first(where: { $0.isSelected == true }) { return encodeResult(selected) }
+            return .error(tracks.contains { $0.isSelected == nil } ? "Could not read which track is selected" : "No track is currently selected")
         case .failure(let failure): return .error(failure.message)
         }
     }

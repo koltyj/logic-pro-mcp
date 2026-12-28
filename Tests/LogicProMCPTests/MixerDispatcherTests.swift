@@ -65,10 +65,8 @@ final class MixerDispatcherTests: XCTestCase {
         ]
 
         for testCase in cases {
-            let osc = CapturingMixerChannel(id: .osc)
             let accessibility = CapturingMixerChannel(id: .accessibility)
             let router = ChannelRouter()
-            await router.register(osc)
             await router.register(accessibility)
 
             let result = await MixerDispatcher.handle(
@@ -79,9 +77,7 @@ final class MixerDispatcherTests: XCTestCase {
             )
 
             XCTAssertTrue(result.isError == true)
-            let oscCall = await osc.lastCall
             let accessibilityCall = await accessibility.lastCall
-            XCTAssertNil(oscCall)
             XCTAssertNil(accessibilityCall)
         }
     }

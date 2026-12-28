@@ -5,7 +5,7 @@
 [![MCP SDK 0.12](https://img.shields.io/badge/MCP_SDK-0.12-blue.svg)](https://github.com/modelcontextprotocol/swift-sdk)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-Organize and control Logic Pro from AI assistants. One call renames, colors and stacks every track in a session. The server drives Logic through **5 native macOS control channels** (CoreMIDI, Accessibility, CGEvent, AppleScript, OSC) with routing and fallback between them.
+Organize and control Logic Pro from AI assistants. One call renames, colors and stacks every track in a session. The server drives Logic through **4 native macOS control channels** (CoreMIDI, Accessibility, CGEvent, AppleScript).
 
 **9 tools, 7 resources, ~3k context tokens.** Not 100+ individual tools.
 
@@ -76,13 +76,13 @@ Claude ──── 9 dispatcher tools ──── logic_organize({})
          ▼
    ┌─── LogicProMCP ──────────────────────────────┐
    │  Command Dispatcher → Channel Router          │
-   │     │       │       │       │       │         │
-   │  CoreMIDI   AX    CGEvent  AS     OSC        │
-   │   <1ms    ~15ms    <2ms   ~200ms  <1ms       │
+   │     │       │       │       │                 │
+   │  CoreMIDI   AX    CGEvent  AS                 │
+   │   <1ms    ~15ms    <2ms   ~200ms              │
    └───────────────────────────────────────────────┘
 ```
 
-Each command routes through the fastest available channel, with automatic fallback if the primary fails.
+Commands use the channel that can read the result back from Logic, where there is one. A few fall back to Logic's own keyboard shortcut, and their answer then says that it is not confirmed.
 
 ## Tools & Resources
 
@@ -95,7 +95,7 @@ Each command routes through the fastest available channel, with automatic fallba
 | `logic_transport` | play, stop, record, set_tempo, goto_position... | `logic_transport("set_tempo", {tempo: 140})` |
 | `logic_mixer` | set_volume, set_pan, set_master_volume, list_plugins, bypass_plugin | `logic_mixer("set_volume", {track: 0, value: 0.8})` |
 | `logic_midi` | send_note, send_cc, send_chord, mmc_play... | `logic_midi("send_note", {note: 60, velocity: 100, channel: 1, duration_ms: 500})` |
-| `logic_edit` | undo, redo, cut, copy, paste, quantize, split... | `logic_edit("quantize", {value: "1/16"})` |
+| `logic_edit` | undo, redo, cut, copy, paste, split, join... | `logic_edit("split")` |
 | `logic_navigate` | toggle_view, zoom_to_fit, create_marker, get_markers, goto_marker | `logic_navigate("toggle_view", {view: "mixer"})` |
 | `logic_project` | new, open, save, save_as, close, bounce, launch, quit | `logic_project("open", {path: "/path/to/song.logicx"})` |
 | `logic_system` | health, permissions, refresh_cache, help, dialog_state, dialog_respond | `logic_system("help", {category: "transport"})` |
@@ -104,7 +104,7 @@ Each command routes through the fastest available channel, with automatic fallba
 
 | URI | Description | Refresh |
 |-----|-------------|---------|
-| `logic://transport/state` | Playing/recording/tempo/position/cycle | at most 1s old |
+| `logic://transport/state` | Playing/recording/tempo/position/cycle/metronome; leaves out what the Control Bar hides | at most 1s old |
 | `logic://tracks` | All tracks: mute/solo/arm, color, stack membership | read live |
 | `logic://tracks/{index}` | Single track detail | read live |
 | `logic://mixer` | All channel strips: volume, pan, plugins | read live, needs the Mixer open |
@@ -148,7 +148,7 @@ claude mcp add --scope user logic-pro -- LogicProMCP
 
 ### Claude Desktop (One-Click Bundle)
 
-Download `logic-pro-mcp.mcpb` from the [latest release](https://github.com/koltyj/logic-pro-mcp/releases/latest) and double-click it. Claude Desktop installs it as an extension. You don't need the binary or the config below.
+Download `logic-pro-mcp.mcpb` from the [latest release](https://github.com/koltyj/logic-pro-mcp/releases/latest) and double-click it. Claude Desktop installs it as an extension. You don't need the binary or the config below. Then grant the [permissions](#only-claude-desktop).
 
 The server is also listed in the [official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.koltyj/logic-pro-mcp`.
 
@@ -169,40 +169,40 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ## Permissions
 
-The server requires two macOS permissions:
+| Permission | Needed for | Where |
+|------------|------------|-------|
+| **Accessibility** | Almost everything | System Settings > Privacy & Security > Accessibility. macOS 27 reportedly calls this list "Device Control and Data Access" |
+| **Automation** | Only `save_as` and `quit` | System Settings > Privacy & Security > Automation |
 
-1. **Accessibility** — System Settings > Privacy & Security > Accessibility > add your terminal app
-2. **Automation** — System Settings > Privacy & Security > Automation > allow control of Logic Pro
+Which app needs them depends on how the server is started.
 
-Check permission status:
+### Only Claude Desktop
 
-```bash
-LogicProMCP --check-permissions
-```
+You don't need a terminal.
 
-Ask macOS to show its consent dialogs for the app you run this from:
+1. Ask Claude to run `logic_system("permissions")`. It shows what is granted and, while Accessibility is missing, the path of `LogicProMCP`.
+2. In the Accessibility list, press +, then Shift+Cmd+G, paste that path and turn `LogicProMCP` on. Add `LogicProMCP` itself, not Claude or a terminal.
+3. Ask for `logic_system("permissions")` again. If it still says NOT GRANTED, quit and reopen Claude Desktop.
+4. For `save_as` and `quit`: with Logic open, ask Claude for `logic_project("save_as", ...)`, choose Allow when macOS asks, then ask again. This step has not been tested with the one-click bundle yet.
+
+After updating from 0.2.3 or earlier, remove `LogicProMCP` from the Accessibility list and add it again.
+
+### Claude Code, or another client started from a terminal
+
+Add your terminal app to the Accessibility list. To let macOS show its consent dialogs, run this in the same terminal app:
 
 ```bash
 LogicProMCP --request-permissions
 ```
 
-The Automation pane has no "add" button — an entry appears there only after an
-app has actually attempted an Apple Event. `--check-permissions` queries TCC
-without prompting, so on a fresh machine it reports `NOT GRANTED (not yet
-requested)` indefinitely. `--request-permissions` triggers the real request,
-launching Logic Pro first if needed.
+It launches Logic Pro first if needed. To see the state without asking for anything:
 
-Two caveats:
+```bash
+LogicProMCP --check-permissions
+```
 
-- TCC attributes the request to the **responsible process**. Running it in Terminal grants
-  Terminal, not an MCP client that starts the server itself. If the client has its own
-  terminal, run the command there. `logic_system("permissions")` reports what has been
-  granted; it never asks for anything.
-- With only Claude Desktop, there is no terminal to run it in. Add `LogicProMCP` itself under
-  Accessibility (`logic_system("permissions")` shows its path). Only `save_as` and `quit` need
-  Automation: call `logic_project("save_as", ...)` once with Logic open, choose Allow when macOS
-  asks, then call it again. That last step has not been tested with the one-click bundle yet.
-- Rebuilding changes the binary's cdhash, which invalidates grants keyed to it.
+- The Automation pane has no "add" button. An entry appears there only after an app has asked, so until then the check says `NOT GRANTED (not yet requested)`.
+- A binary you build yourself gets a new signature with each build, so macOS may ask again.
 
 If a request was previously denied, macOS will not ask again until it is reset:
 
@@ -235,8 +235,7 @@ For full command reference: `logic_system("help", {category: "all"})`
 | **CoreMIDI** | <1ms | Note/CC/sysex sending, MMC commands |
 | **Accessibility** | ~15ms | State reading, UI button clicks, slider values |
 | **CGEvent** | <2ms | Keyboard shortcuts with Logic Pro frontmost |
-| **AppleScript** | ~200ms | App lifecycle only (launch, quit, open file) |
-| **OSC** | <1ms | No command uses it: Logic cannot confirm an OSC write |
+| **AppleScript** | ~200ms | `save_as` and `quit` only |
 
 ### State Cache
 
@@ -258,7 +257,7 @@ and says so.
 | Typical MCP server | 100+ tools | 0 | ~40k tokens |
 | **This server** | **9 tools** | **7 resources** | **~3k tokens** |
 
-Same 100+ operations. 90% less context.
+75 commands, 90% less context.
 
 ## Limitations
 
@@ -271,7 +270,7 @@ Logic Pro does not expose a programmatic API. This server works within macOS pla
 - Deleting and duplicating refuse track stacks, because the tracks inside would go along
 - The playhead position includes division and tick only when Logic's display shows them
 - Plugin names come from the channel strip as displayed, so long names are truncated (e.g. `RX 10 Repa`), and inserts are only readable while the strip's insert area is visible
-- Plugin parameter control is limited to what's visible in the UI
+- Plugin parameters can't be read or changed; inserts can be listed and bypassed
 - Setting volume or pan and reading or bypassing inserts need the Mixer open in the main window (press X) and a track name no other track shares, so a write cannot land on the wrong strip
 - Undo and redo use the Edit menu in English and Cmd+Z / Shift+Cmd+Z in other languages, where they cannot be confirmed
 - Recording needs the Record button in the Control Bar, and tempo and count-in need the Control Bar to be visible
@@ -358,10 +357,9 @@ Sources/LogicProMCP/
   Server/                    # MCP server + config
   Dispatchers/               # 9 MCP tool dispatchers
   Resources/                 # 7 MCP resource handlers
-  Channels/                  # 5 communication channels
+  Channels/                  # 4 communication channels
   Accessibility/             # AX API wrappers
   MIDI/                      # CoreMIDI engine + MMC
-  OSC/                       # UDP client/server
   State/                     # Cache + transport poller
   Utilities/                 # Logging, permissions, process utils
 ```

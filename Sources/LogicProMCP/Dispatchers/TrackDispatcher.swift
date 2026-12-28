@@ -46,10 +46,6 @@ struct TrackDispatcher {
             let result = await router.route(operation: "track.create_external_midi")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
-        case "create_drummer":
-            let result = await router.route(operation: "track.create_drummer")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
         case "delete", "duplicate":
             switch trackIndex(params) {
             case .failure(let message): return error(message)
@@ -163,7 +159,7 @@ struct TrackDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, create_external_midi, input_monitoring, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
+                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_external_midi, input_monitoring, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
                 isError: true
             )
         }
@@ -278,7 +274,7 @@ struct TrackDispatcher {
             return error("Track \(bad) cannot be moved in or out of stack \(stack)")
         }
         if let nested = adding.first(where: { before[$0].isStack }) {
-            return error("Track \(nested) is a stack, and a stack cannot go inside another one. To move tracks from it, open it in Logic, read logic://tracks for their indices, and try again.")
+            return error("Track \(nested) is a stack, and this command does not work with stacks inside stacks. To move tracks from it, open it in Logic, read logic://tracks for their indices, and try again.")
         }
         let addNumbers = adding.compactMap { before[$0].number }
         let removeNumbers = removing.compactMap { before[$0].number }

@@ -1,3 +1,4 @@
+import MCP
 import XCTest
 @testable import LogicProMCP
 
@@ -46,6 +47,36 @@ final class CommandRoutingTests: XCTestCase {
         XCTAssertEqual(result.message, "Record is hidden")
         let call = await midi.lastCall
         XCTAssertNil(call)
+    }
+
+    /// Its fallback key, Y, opens Smart Controls in Logic 13.
+    func testLibraryIsNeverToggledWithAKey() async {
+        let router = ChannelRouter()
+        let keys = CapturingChannel(id: .cgEvent, response: .unverified("key sent"))
+        await router.register(CapturingChannel(id: .accessibility, response: .error("Control Bar hidden")))
+        await router.register(keys)
+        let result = await NavigateDispatcher.handle(
+            command: "toggle_view", params: ["view": .string("library")], router: router, cache: StateCache()
+        )
+        XCTAssertTrue(result.isError == true)
+        let sent = await keys.lastCall
+        XCTAssertNil(sent)
+    }
+
+    /// quantize opened Go To Position and ignored its value; create_drummer sent a guessed shortcut.
+    func testCommandsThatPressedTheWrongKeyAreGone() async {
+        for (handle, command) in [(EditDispatcher.handle, "quantize"), (TrackDispatcher.handle, "create_drummer")] as
+            [((String, [String: Value], ChannelRouter, StateCache) async -> CallTool.Result, String)] {
+            let router = ChannelRouter()
+            let channels = ChannelID.allCases.map { CapturingChannel(id: $0) }
+            for channel in channels { await router.register(channel) }
+            let result = await handle(command, ["value": .string("1/16")], router, StateCache())
+            XCTAssertTrue(result.isError == true, command)
+            for channel in channels {
+                let call = await channel.lastCall
+                XCTAssertNil(call, command)
+            }
+        }
     }
 
     func testPianoRollUsesItsOwnShortcut() {

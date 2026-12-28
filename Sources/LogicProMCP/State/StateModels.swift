@@ -2,11 +2,12 @@ import Foundation
 
 /// Transport state from Logic Pro.
 struct TransportState: Sendable, Codable {
-    var isPlaying: Bool = false
-    var isRecording: Bool = false
-    var isCycleEnabled: Bool = false
-    var isMetronomeEnabled: Bool = false
-    var tempo: Double = 120.0
+    // Nil when the Control Bar hides the control or Logic gave no usable value for it.
+    var isPlaying: Bool?
+    var isRecording: Bool?
+    var isCycleEnabled: Bool?
+    var isMetronomeEnabled: Bool?
+    var tempo: Double?
     /// Bar.Beat, then .Division and .Tick when Logic shows them. Nil when it shows no position.
     var position: String?
     var timePosition: String?
@@ -34,7 +35,7 @@ struct TrackState: Sendable, Codable, Identifiable {
     var isMuted: Bool?
     var isSoloed: Bool?
     var isArmed: Bool?
-    var isSelected: Bool = false
+    var isSelected: Bool?
     /// Logic's own readout of the header's fader, e.g. "-0.1 dB".
     var volumeDb: String?
     /// -1.0 (hard left) to 1.0 (hard right).
