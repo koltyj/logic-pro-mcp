@@ -6,6 +6,13 @@
 
 - `logic_tracks` mute, solo and arm set the state you ask for. They used to toggle it, so "unmute track 3" could mute it. If the current state can't be read, they return an error instead of guessing. (#39)
 - `install.sh` piped through `curl | bash` always takes the checksummed release download. It used to fall back to the parent of the current folder and could build and `sudo install` whatever Swift package was there. (#40)
+- The server no longer crashes when it receives a large batch of MIDI. It also keeps SysEx messages longer than 256 bytes whole, including ones macOS delivers in several pieces. (#58)
+- Release binaries are signed on both the Apple Silicon and Intel halves. The Intel half used to be unsigned, which may be why macOS ignored the Accessibility permission. The signature is still ad-hoc, so macOS may ask you to grant Accessibility again after each update. (#57, #58)
+- A malformed OSC packet no longer crashes the server. (#57)
+
+### Security
+
+- The OSC listener on UDP port 7000 accepts packets only from this Mac. It used to accept them from the whole local network. If you send OSC to it from another device, that no longer works. (#57)
 
 ### Removed
 

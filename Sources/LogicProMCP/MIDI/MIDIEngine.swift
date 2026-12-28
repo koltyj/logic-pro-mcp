@@ -52,11 +52,9 @@ actor MIDIEngine {
 
         // Virtual destination — Logic sends data here for us to receive.
         let sinkName = ServerConfig.virtualMIDISinkName as CFString
-        let continuation = self.inboundContinuation
-        status = MIDIDestinationCreateWithBlock(client, sinkName, &virtualDestination) { packetList, _ in
-            let packets = packetList.pointee
-            MIDIFeedback.parse(packetList: packets, into: continuation)
-        }
+        status = MIDIDestinationCreateWithBlock(
+            client, sinkName, &virtualDestination, MIDIFeedback.receiveBlock(into: inboundContinuation)
+        )
         guard status == noErr else {
             throw MIDIEngineError.destinationCreationFailed(status)
         }
@@ -130,11 +128,9 @@ actor MIDIEngine {
             throw MIDIEngineError.sourceCreationFailed(status)
         }
 
-        let continuation = self.inboundContinuation
-        status = MIDIDestinationCreateWithBlock(client, destinationName, &destination) { packetList, _ in
-            let packets = packetList.pointee
-            MIDIFeedback.parse(packetList: packets, into: continuation)
-        }
+        status = MIDIDestinationCreateWithBlock(
+            client, destinationName, &destination, MIDIFeedback.receiveBlock(into: inboundContinuation)
+        )
         guard status == noErr else {
             MIDIEndpointDispose(source)
             throw MIDIEngineError.destinationCreationFailed(status)

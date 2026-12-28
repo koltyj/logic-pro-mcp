@@ -22,7 +22,8 @@ actor OSCServer {
         guard listener == nil else { return }
 
         let params = NWParameters.udp
-        let newListener = try NWListener(using: params, on: port)
+        params.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+        let newListener = try NWListener(using: params)
 
         let continuation = self.continuation
         newListener.newConnectionHandler = { connection in

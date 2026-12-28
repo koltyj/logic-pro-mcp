@@ -4,7 +4,7 @@ import Foundation
 /// Parses inbound MIDI from Logic Pro and emits structured events.
 enum MIDIFeedback {
     /// Parsed MIDI event types.
-    enum Event: Sendable {
+    enum Event: Sendable, Equatable {
         case noteOn(channel: UInt8, note: UInt8, velocity: UInt8)
         case noteOff(channel: UInt8, note: UInt8, velocity: UInt8)
         case controlChange(channel: UInt8, controller: UInt8, value: UInt8)
@@ -16,46 +16,55 @@ enum MIDIFeedback {
         case unknown([UInt8])
     }
 
-    /// Parse a CoreMIDI packet list and yield events into an AsyncStream continuation.
-    static func parse(packetList: MIDIPacketList, into continuation: AsyncStream<Event>.Continuation) {
-        var list = packetList
-        withUnsafePointer(to: &list.packet) { firstPacket in
-            var packet = firstPacket
-            for _ in 0..<list.numPackets {
-                let p = packet.pointee
-                let length = Int(p.length)
-                let bytes = withUnsafeBytes(of: p.data) { raw in
-                    Array(raw.prefix(length).bindMemory(to: UInt8.self))
-                }
-                for event in parseBytes(bytes) {
+    /// Receive block for one virtual destination.
+    ///
+    /// CoreMIDI splits a long SysEx across separate packet lists, so the block keeps the unfinished part
+    /// between calls. Its calls all come from CoreMIDI's single receive thread.
+    static func receiveBlock(into continuation: AsyncStream<Event>.Continuation) -> MIDIReadBlock {
+        var pendingSysEx: [UInt8] = []
+        return { packetList, _ in
+            // Packets are variable length: copying `pointee` keeps only the first 256 data bytes.
+            for packet in packetList.unsafeSequence() {
+                for event in parseBytes(Array(packet.sequence()), pendingSysEx: &pendingSysEx) {
                     continuation.yield(event)
                 }
-                packet = UnsafePointer(MIDIPacketNext(packet))
             }
         }
     }
 
-    /// Parse raw MIDI bytes into one or more events.
-    /// Handles running status and SysEx spanning.
-    static func parseBytes(_ bytes: [UInt8]) -> [Event] {
+    /// Parse one packet's bytes into zero or more events.
+    /// `pendingSysEx` carries a SysEx that has started but not yet ended.
+    private static func parseBytes(_ bytes: [UInt8], pendingSysEx: inout [UInt8]) -> [Event] {
         var events: [Event] = []
         var i = 0
 
         while i < bytes.count {
             let byte = bytes[i]
 
-            // SysEx start
-            if byte == 0xF0 {
-                // Find F7 end.
-                if let endIndex = bytes[i...].firstIndex(of: 0xF7) {
-                    let sysex = Array(bytes[i...endIndex])
-                    events.append(.sysEx(sysex))
-                    i = endIndex + 1
-                } else {
-                    // Incomplete SysEx — emit what we have.
-                    events.append(.sysEx(Array(bytes[i...])))
-                    break
+            // Real-time messages may arrive in the middle of any other message.
+            if byte >= 0xF8 {
+                i += 1
+                continue
+            }
+
+            if !pendingSysEx.isEmpty {
+                if byte < 0x80 || byte == 0xF7 {
+                    pendingSysEx.append(byte)
+                    i += 1
+                    if byte == 0xF7 {
+                        events.append(.sysEx(pendingSysEx))
+                        pendingSysEx = []
+                    }
+                    continue
                 }
+                // Any other status byte means the SysEx was cut off.
+                events.append(.unknown(pendingSysEx))
+                pendingSysEx = []
+            }
+
+            if byte == 0xF0 {
+                pendingSysEx = [byte]
+                i += 1
                 continue
             }
 
