@@ -3,18 +3,19 @@ import ApplicationServices
 /// What a track stack is, from its own track header.
 ///
 /// The rule for "folder": the header shows nothing but the controls of a folder stack, and another
-/// header that is no larger shows Volume, Pan and Record Enable. Anything else is refused. Do not
-/// loosen it: flattening a summing stack deletes its channel strip and plug-ins, and a refusal costs
-/// the user one click. Measured on Logic 13: a summing stack also has a pan knob, Record Enable and
-/// Input Monitoring, but Logic can hide those in every header, and drops controls in small ones.
+/// header that is no larger shows Volume, Pan and Record Enable. Input Monitoring does not stand in
+/// for Record Enable. Anything else is refused. Do not loosen it: flattening a summing stack can cost
+/// its channel strip and plug-ins, and a refusal costs the user one click. Measured on Logic 13: a
+/// summing stack also has a pan control, Record Enable and Input Monitoring, but Logic can hide
+/// those in every header, and drops controls in small ones.
 enum StackKind: String {
     case folder, summing
 
     enum Control {
-        /// Shown on every kind of track: name, focus, zoom, disclosure arrow, Mute and Solo.
+        /// Shown on every kind of track: name, focus, zoom, Mute and Solo.
         case common
-        case volume, pan, recording
-        /// Not recognized, or not fully read. It could be a pan control under another name.
+        case arrow, volume, pan, recordEnable, inputMonitoring
+        /// Not recognized. It could be a pan control under another name.
         case unknown
     }
 
@@ -22,6 +23,9 @@ enum StackKind: String {
         let controls: Set<Control>
         /// Nil when it could not be read.
         let size: CGSize?
+        var isReadable = true
+        /// What Logic calls the controls and track states this server does not know.
+        var unknown: [String] = []
 
         init(controls: Set<Control>, size: CGSize?) {
             self.controls = controls
@@ -34,49 +38,73 @@ enum StackKind: String {
         }
     }
 
+    /// The other header must show all of these. A folder stack shows only Volume.
+    private static let compared: [(control: Control, name: String)] = [
+        (.volume, "Volume"), (.pan, "Pan"), (.recordEnable, "Record Enable"),
+    ]
+
+    /// A failure says the one thing to do next.
     static func of(_ stack: Header, among others: [Header]) -> Result<StackKind, AXFailure> {
-        if !stack.controls.isDisjoint(with: [.pan, .recording]) { return .success(.summing) }
-        guard stack.controls == [.common, .volume] else {
-            return .failure(AXFailure("Its track header lacks Volume, or shows something this server does not recognize. "
-                + "Show only Volume, Pan, Record Enable, Input Monitoring, Mute and Solo in Track > Configure Track Header."))
+        if !stack.controls.isDisjoint(with: [.pan, .recordEnable, .inputMonitoring]) { return .success(.summing) }
+        func refuse(_ next: String) -> Result<StackKind, AXFailure> { .failure(AXFailure(next)) }
+
+        guard stack.isReadable, let size = stack.size else { return refuse("Logic did not answer for its whole track header. Try again.") }
+        guard stack.controls.contains(.volume) else {
+            // Logic 13 drops Volume and Pan from headers 14 points high or 219 wide, and shows Volume at 48 by 325.
+            if size.height < 48 { return refuse("Make the tracks taller, until their headers show Volume and Pan, and try again.") }
+            // Hiding Volume also makes the headers narrower, so the width does not tell the two apart.
+            return refuse("Make the track headers wider, until they show Volume and Pan. If they stay hidden, "
+                + "turn them on in Track > Configure Track Header. Then try again.")
         }
-        guard others.contains(where: { $0.controls.isSuperset(of: [.volume, .pan, .recording]) && $0.fits(in: stack) }) else {
-            return .failure(AXFailure("No other track header of its size or smaller shows Volume, Pan and Record Enable. "
-                + "Turn them on in Track > Configure Track Header, and keep an audio or instrument track visible."))
+        guard stack.unknown.isEmpty, stack.controls == [.common, .arrow, .volume] else {
+            let names = stack.unknown.map { "\"\($0)\"" }.joined(separator: ", ")
+            return refuse("Its track header also shows \(names), which this server does not know. Turn that off in Track > Configure Track Header and try again.")
         }
-        return .success(.folder)
+        if others.contains(where: { other in compared.allSatisfy { other.controls.contains($0.control) } && other.fits(in: stack) }) {
+            return .success(.folder)
+        }
+        guard others.contains(where: { !$0.controls.contains(.arrow) }) else {
+            return refuse("Open a stack or show an audio track, so there is another track header to compare with, and try again.")
+        }
+        let missing = compared.filter { item in !others.contains { $0.controls.contains(item.control) } }.map(\.name)
+        guard missing.isEmpty else {
+            return refuse("Turn on \(missing.joined(separator: " and ")) in Track > Configure Track Header and try again. If already on, show an audio track.")
+        }
+        return refuse("Make its track header as large as the audio tracks' headers and try again.")
     }
 }
 
 extension StackKind.Header {
     init(_ header: AXSnapshot, size: CGSize?) {
-        var controls = Set(header.children.map(StackKind.Control.init))
-        if !header.isComplete || !Self.hasKnownEnding(header.description) { controls.insert(.unknown) }
-        self.init(controls: controls, size: size)
+        self.init(controls: Set(header.children.map(StackKind.Control.init)), size: size)
+        isReadable = header.isComplete && header.descendants.allSatisfy(\.isComplete)
+        unknown = header.children.filter { StackKind.Control($0) == .unknown }.map { $0.label ?? $0.role ?? "a control" }
+            + Self.unknownStates(in: header.description)
     }
 
-    /// Logic labels a header "Track 2 “Sub 1”, mute". Other endings, such as ", no output", mean the
+    /// Logic labels a header "Track 2 “Sub 1”, mute". Other states, such as "no output", mean the
     /// track differs in a way that can change its controls.
-    private static func hasKnownEnding(_ description: String?) -> Bool {
-        guard let description, let nameEnd = description.lastIndex(of: "”") else { return false }
-        return description[description.index(after: nameEnd)...].split(separator: ",").allSatisfy {
-            let state = $0.trimmingCharacters(in: .whitespaces)
-            return AXLabels.mute.matches(state) || AXLabels.solo.matches(state)
-        }
+    private static func unknownStates(in description: String?) -> [String] {
+        guard let description, let nameEnd = description.lastIndex(of: "”") else { return ["a track without a name"] }
+        return description[description.index(after: nameEnd)...].split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !AXLabels.mute.matches($0) && !AXLabels.solo.matches($0) }
     }
 }
 
 extension StackKind.Control {
     init(_ control: AXSnapshot) {
-        // Volume and pan contain only their value indicator.
-        let isReadable = control.isComplete && control.descendants.allSatisfy { $0.isComplete && $0.role == kAXValueIndicatorRole }
         let label = control.description
+        // Volume and pan contain only their value indicator.
+        let isPlain = control.descendants.allSatisfy { $0.role == kAXValueIndicatorRole }
         switch control.role {
-        case _ where !isReadable: self = .unknown
-        case kAXDisclosureTriangleRole, kAXSplitterRole, kAXTextFieldRole: self = .common
+        case _ where !isPlain: self = .unknown
+        case kAXDisclosureTriangleRole: self = .arrow
+        case kAXSplitterRole, kAXTextFieldRole: self = .common
         case kAXRadioButtonRole where AXLabels.hasFocus.matches(label): self = .common
         case kAXCheckBoxRole where AXLabels.mute.matches(label) || AXLabels.solo.matches(label): self = .common
-        case kAXCheckBoxRole where AXLabels.recordEnable.matches(label) || AXLabels.inputMonitoring.matches(label): self = .recording
+        case kAXCheckBoxRole where AXLabels.recordEnable.matches(label): self = .recordEnable
+        case kAXCheckBoxRole where AXLabels.inputMonitoring.matches(label): self = .inputMonitoring
         case kAXSliderRole where AXLabels.volume.matches(label): self = .volume
         // The pan knob has no label; its value reads "0 Pan".
         case kAXSliderRole where AXLabels.pan.isSuffix(of: control.valueDescription): self = .pan

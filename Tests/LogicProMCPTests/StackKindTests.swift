@@ -46,6 +46,27 @@ final class StackKindTests: XCTestCase {
                           among: others.map { StackKind.Header($0.0, size: $0.1) }).get()
     }
 
+    private func refusal(_ header: AXSnapshot, size: CGSize? = CGSize(width: 325, height: 65),
+                         among others: [(AXSnapshot, CGSize?)]) -> String {
+        let result = StackKind.of(StackKind.Header(header, size: size), among: others.map { StackKind.Header($0.0, size: $0.1) })
+        if case .failure(let failure) = result { return failure.message }
+        return "accepted"
+    }
+
+    /// Each refusal says what to do next. Judged in a live test.
+    func testARefusalNamesTheNextStep() {
+        var withoutPan = audio, withoutRecord = audio
+        withoutPan.children.removeAll { $0.valueDescription == "0 Pan" }
+        withoutRecord.children.removeAll { $0.description == "Record Enable" }
+        let small = stack([control(kAXButtonRole, "Track 2 “Drums”")], without: ["Volume"])
+        XCTAssertTrue(refusal(small, size: CGSize(width: 325, height: 14), among: [(audio, full)]).contains("Make the tracks taller"))
+        XCTAssertTrue(refusal(small, size: CGSize(width: 219, height: 65), among: [(audio, full)]).contains("Make the track headers wider"))
+        XCTAssertTrue(refusal(stack(), among: [(withoutPan, full)]).contains("Turn on Pan in"))
+        XCTAssertTrue(refusal(stack(), among: [(withoutRecord, full)]).contains("Turn on Record Enable in"))
+        XCTAssertTrue(refusal(stack(), among: [(stack(), full)]).contains("Open a stack or show an audio track"))
+        XCTAssertTrue(refusal(stack([control(kAXCheckBoxRole, "On/Off")]), among: [(audio, full)]).contains("\"On/Off\""))
+    }
+
     func testAFolderShowsOnlyTheFolderControlsNextToAHeaderThatShowsTheRest() {
         XCTAssertEqual(kind(stack(), among: [(audio, full)]), .folder)
         XCTAssertEqual(kind(stack(ending: ", mute"), among: [(audio, full)]), .folder)
@@ -58,11 +79,11 @@ final class StackKindTests: XCTestCase {
     func testAFolderIsRefusedWhenNoHeaderShowsPanAndRecordEnable() {
         var withoutPan = audio, withoutRecord = audio
         withoutPan.children.removeAll { $0.valueDescription == "0 Pan" }
-        withoutRecord.children.removeAll { $0.description == "Record Enable" || $0.description == "Input Monitoring" }
+        withoutRecord.children.removeAll { $0.description == "Record Enable" }
         XCTAssertNil(kind(stack(), among: []))
         XCTAssertNil(kind(stack(), among: [(stack(), full), (stack(), full)]), "only folder-like stacks")
         XCTAssertNil(kind(stack(), among: [(withoutPan, full)]))
-        XCTAssertNil(kind(stack(), among: [(withoutRecord, full)]), "a summing stack with another pan control would show neither")
+        XCTAssertNil(kind(stack(), among: [(withoutRecord, full)]), "Input Monitoring does not stand in for Record Enable")
     }
 
     /// Logic drops controls in small headers, and a frame that could not be read counted as height 0.
@@ -82,8 +103,8 @@ final class StackKindTests: XCTestCase {
         withUnreadChild.children[0].isComplete = false
         unreadHeader.isComplete = false
         let headers: [(String, AXSnapshot)] = [
-            ("a surround panner", stack([control(kAXGroupRole, "Surround Panner")])),
-            ("a binaural pan knob", stack([control(kAXSliderRole, "", reads: "Binaural")])),
+            ("a surround panner", stack([control(kAXButtonRole, "Surround Panner")])),
+            ("a binaural panner", stack([control(kAXButtonRole, "Binaural Panner")])),
             ("a knob without a value", stack([control(kAXSliderRole, "")])),
             ("a button this server does not know", stack([control(kAXCheckBoxRole, "Freeze")])),
             ("a control that was not read", stack([unread])),

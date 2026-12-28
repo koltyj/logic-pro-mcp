@@ -15,6 +15,7 @@ struct UndoLog: Equatable {
 
     static let menuPath = ["Edit", "Undo History…"]
     static let colorStep = "Change Track Color"
+    static let regionColorStep = "Change Region Color"
     static let empty = UndoLog(count: 0, current: -1, steps: [:])
     static func nearby(_ current: Int, count: Int) -> Range<Int> {
         max(0, current - 5)..<max(0, min(count, current + 2))
@@ -23,6 +24,8 @@ struct UndoLog: Equatable {
     enum Change {
         /// The list gained a color step, and that step is the current one.
         case recorded
+        /// The same, but the step colored regions.
+        case recordedForRegions
         case nothing
         /// The list changed, but not like that: an undo, a redo, or another edit.
         case other
@@ -30,15 +33,17 @@ struct UndoLog: Equatable {
 
     static func change(from before: UndoLog, to after: UndoLog) -> Change {
         if before == after { return .nothing }
-        guard let newest = after.steps[after.current], newest.contains(colorStep) else { return .other }
+        guard let newest = after.steps[after.current],
+              let isNew: Change = newest.contains(colorStep) ? .recorded
+                : newest.contains(regionColorStep) ? .recordedForRegions : nil else { return .other }
         if after.current > before.current {
             let continuesFromBefore = before.current < 0
                 ? after.current == 0
                 : before.steps[before.current] != nil && after.steps[before.current] == before.steps[before.current]
             // A redo also moves forward, but onto a step that was already listed.
-            let isNew = after.current >= before.count
+            let isUnlisted = after.current >= before.count
                 || (before.steps[after.current].map { $0 != newest } ?? false)
-            return continuesFromBefore && isNew ? .recorded : .other
+            return continuesFromBefore && isUnlisted ? isNew : .other
         }
         // A full list drops its oldest step for each new one, so every step moves up.
         let isFull = before.count == after.count && before.current == before.count - 1 && after.current == before.current
@@ -47,7 +52,7 @@ struct UndoLog: Equatable {
             let kept = after.steps.filter { $0.key <= after.current - shift && before.steps[$0.key + shift] != nil }
             return !kept.isEmpty && kept.allSatisfy { before.steps[$0.key + shift] == $0.value }
         }
-        return movedUp ? .recorded : .other
+        return movedUp ? isNew : .other
     }
 
     static func window(of project: ProjectIdentity) -> AXUIElement? {

@@ -549,7 +549,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertFalse(result.isError == true, text(result))
         let operations = await channel.calls.map(\.operation)
         XCTAssertEqual(operations, [
-            "track.get_tracks", "track.close_stacks", "track.get_tracks", "track.get_stack_kind",
+            "track.get_tracks", "track.get_stack_kind", "track.read_closed",
             "track.flatten_stack", "track.get_tracks", "track.create_stack",
         ])
         let create = await channel.calls.last
@@ -604,6 +604,24 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertTrue(result.isError == true)
         let operations = await channel.calls.map(\.operation)
         XCTAssertFalse(operations.contains("track.flatten_stack"), "a summing stack's strip and plugins must survive")
+    }
+
+    /// Refused calls used to close every stack first and leave them closed.
+    func testARefusedStackChangeNeverOpensOrClosesAStack() async {
+        var drums = numbered(0, "Drums", 1)
+        drums.isStack = true
+        let open = [drums, numbered(1, "Kick", 2), numbered(2, "Clap", 3)]
+        for (command, kind, failing) in [("stack_add", "summing", nil), ("stack_remove", "summing", nil),
+                                         ("stack_remove", "folder", "track.get_stack_kind")] as [(String, String, String?)] {
+            let channel = FakeLogicChannel(tracks: open, stackKind: kind, failing: failing)
+            let (router, cache) = await setUp(channel)
+            let result = await TrackDispatcher.handle(
+                command: command, params: ["stack": .int(0), "indices": .array([.int(1)])], router: router, cache: cache
+            )
+            XCTAssertTrue(result.isError == true)
+            let operations = await channel.calls.map(\.operation)
+            XCTAssertEqual(operations, ["track.get_tracks", "track.get_stack_kind"], command)
+        }
     }
 
     func testFlattenRefusesSummingStacks() async {
@@ -1030,7 +1048,7 @@ private actor FakeLogicChannel: Channel {
         if operation == failing { return .error("\(operation) failed") }
         switch operation {
         case "project.get_identity": return .success("Original")
-        case "track.get_tracks":
+        case "track.get_tracks", "track.read_closed":
             if failReadback && calls.contains(where: { $0.operation == failing }) { return .error("Read failed") }
             let data = try! JSONEncoder().encode(script.isEmpty ? tracks : script.removeFirst())
             return .success(String(decoding: data, as: UTF8.self))

@@ -45,6 +45,26 @@ final class TrackEditTests: XCTestCase {
         XCTAssertEqual(changed(log(start), log(start + [step("Renaming", 4), color(5)])), true)
     }
 
+    /// Recorded: with the Tracks area active, an open palette colored the selected regions instead.
+    func testARegionColorIsNotATrackColor() {
+        let start = [step("Create Track", 1), color(2)]
+        let regions = step("Change Region Color", 3)
+        XCTAssertNil(changed(log(start), log(start + [regions])))
+        guard case .recordedForRegions = UndoLog.change(from: log(start), to: log(start + [regions])) else {
+            return XCTFail("the server has to say that regions changed")
+        }
+        XCTAssertNil(changed(log(start), log(start + [color(3), regions])))
+    }
+
+    func testAColorNeedsProofThatNoRegionIsSelected() {
+        func state(_ regions: [Bool?]) -> String { "\(RegionSelection(regions: regions))" }
+        XCTAssertEqual(state([]), "none")
+        XCTAssertEqual(state([false, false]), "none")
+        XCTAssertEqual(state([false, true]), "some")
+        XCTAssertEqual(state([nil, true]), "some")
+        XCTAssertEqual(state([false, nil]), "unknown", "a region Logic did not answer for may be selected")
+    }
+
     /// Logic keeps 100 steps and drops the oldest, so a full list does not get longer.
     func testAColorCountsWhenTheHistoryIsFull() {
         let full = (0..<100).map { step($0 % 3 == 0 ? UndoLog.colorStep : "Renaming", $0) }

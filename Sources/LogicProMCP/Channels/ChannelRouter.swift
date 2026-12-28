@@ -71,6 +71,7 @@ actor ChannelRouter {
         "track.flatten_stack":        [.accessibility],
         "track.get_stack_kind":       [.accessibility],
         "track.close_stacks":         [.accessibility],
+        "track.read_closed":          [.accessibility],
 
         // Mixer — Accessibility only: it reads every write back. OSC sends are
         // fire-and-forget and Logic ignores them unless set up as an OSC control surface.

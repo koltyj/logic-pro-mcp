@@ -41,7 +41,7 @@ actor AccessibilityChannel: Channel {
             }
         }
         if ProjectWindow.target == nil,
-           ["track.rename", "track.set_color", "track.create_stack", "track.close_stacks", "track.flatten_stack"].contains(operation) {
+           ["track.rename", "track.set_color", "track.create_stack", "track.close_stacks", "track.read_closed", "track.flatten_stack"].contains(operation) {
             let original: ProjectWindow
             do { original = try await ProjectWindow.checked() }
             catch { return .error(error.rawValue) }
@@ -162,6 +162,8 @@ actor AccessibilityChannel: Channel {
             return await createTrackStack(params: params)
         case "track.flatten_stack":
             return await flattenTrackStack(params: params)
+        case "track.read_closed":
+            return await readWithStacksClosed()
         case "track.close_stacks":
             return await closeStacks()
 
@@ -868,40 +870,13 @@ actor AccessibilityChannel: Channel {
         case .success(let resolved): rows = resolved
         case .failure(let failure): return .error(failure.message)
         }
-        guard let project = ProjectWindow.target?.project else { return .error("No project to color") }
+        guard let project = ProjectWindow.target?.project, let window = ProjectWindow.trackWindow else { return .error("No project to color") }
         var logWindow = UndoLog.window(of: project)
         var isNewLog = false
         if logWindow == nil, await pressMenu(UndoLog.menuPath) == nil {
             logWindow = await AXHelpers.poll(seconds: 2) { UndoLog.window(of: project) }
             openedUndoLog = logWindow
             isNewLog = logWindow != nil
-        }
-        if Self.colorPalette() == nil {
-            if let failure = await pressMenu(["Track", "Assign Track Color…"]) {
-                guard failure.allowFallback else { return .error(failure.message) }
-                // Older Logic versions open the same palette from View > Show Colors.
-                if await pressMenu(["View", "Show Colors"]) != nil { return .error(failure.message) }
-            }
-            openedPalette = await AXHelpers.poll(seconds: 2, Self.colorPalette)
-            // A newly opened palette is still moving into place.
-            do { try await Task.sleep(for: .milliseconds(300)) } catch { return .error("Cancelled") }
-        }
-        guard let palette = Self.colorPalette() else {
-            return .error("Logic's color palette did not open")
-        }
-        let cells = AXHelpers.findAllDescendants(of: palette, maxDepth: 4)
-            .filter { AXHelpers.getChildren($0).isEmpty && Self.actions($0).contains(kAXPressAction) }
-        let swatches = SessionOrganizer.paletteSwatches(cells.compactMap { cell -> (AXUIElement, CGPoint)? in
-            guard let value: AXValue = AXHelpers.getAttribute(cell, kAXPositionAttribute) else { return nil }
-            var origin = CGPoint.zero
-            return AXValueGetValue(value, .cgPoint, &origin) ? (cell, origin) : nil
-        })
-        guard swatches.indices.contains(color - 1) else {
-            return .error("Logic's palette has \(swatches.count) colors; choose 1-\(swatches.count)")
-        }
-        let center = swatches[color - 1].1
-        guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front to use the color palette")
         }
         func log() -> UndoLog? {
             guard let logWindow else { return nil }
@@ -927,13 +902,37 @@ actor AccessibilityChannel: Channel {
                 if attempt > 0 { break }
                 return .error(failure)
             }
+            let palette: AXUIElement
+            switch await trackPalette() {
+            case .success(let found): palette = found
+            case .failure(let failure): return .error(failure.message)
+            }
+            let swatches = Self.swatches(in: palette)
+            guard swatches.indices.contains(color - 1) else {
+                return .error("Logic's palette has \(swatches.count) colors; choose 1-\(swatches.count)")
+            }
+            let center = swatches[color - 1]
+            _ = await AXHelpers.poll(seconds: 1) { if case .none = RegionSelection.read(in: window) { true } else { nil } }
             AXHelpers.performAction(palette, kAXRaiseAction)
-            guard Self.isInWindow(palette, at: center), Self.click(at: center) else {
+            guard Self.isInWindow(palette, at: center) else {
                 if attempt > 0 {
                     repeatBlocked = true
                     break
                 }
                 return .error("Could not click Color \(color): another window is covering Logic's palette. Nothing was changed.")
+            }
+            // The last look before the click: a selected region would take the color instead of the tracks.
+            switch RegionSelection.read(in: window) {
+            case .none: break
+            case .some:
+                return .error("Regions are selected, and Color \(color) would change them instead of the tracks, so it was not applied. "
+                    + "Choose Edit > Select > Deselect All in Logic and try again.")
+            case .unknown:
+                return .error("Could not read whether regions are selected, so Color \(color) was not applied. "
+                    + "Show the Tracks area in Logic's main window and try again.")
+            }
+            guard Self.click(at: center) else {
+                return .error("Could not click Color \(color) in Logic's palette. Nothing was changed.")
             }
             guard let before else {
                 // Nothing to compare with. Give Logic a moment to take the click before its windows close.
@@ -941,11 +940,18 @@ actor AccessibilityChannel: Channel {
                 break
             }
             change = await AXHelpers.poll(seconds: 1) { () -> UndoLog.Change? in
-                guard let now = log(), case .recorded = UndoLog.change(from: before, to: now) else { return nil }
-                return .recorded
+                guard let now = log() else { return nil }
+                switch UndoLog.change(from: before, to: now) {
+                case .recorded: return .recorded
+                case .recordedForRegions: return .recordedForRegions
+                case .nothing, .other: return nil
+                }
             }
             if change == nil, let now = log() { change = UndoLog.change(from: before, to: now) }
             guard case .nothing? = change else { break }
+        }
+        if case .recordedForRegions? = change {
+            return .error("Logic colored regions with Color \(color) instead of tracks \(rows). Choose Edit > Undo Change Region Color in Logic.")
         }
         let result = TrackColorResult(tracks: rows, color: color, change: change, repeatBlocked: repeatBlocked)
         if result.changed == true { return encodeResult(result) }
@@ -953,6 +959,37 @@ actor AccessibilityChannel: Channel {
             return .error("\(failure) Color \(color) may already have been applied to tracks \(rows) in the original project.")
         }
         return .unverified(encodeResult(result).message)
+    }
+
+    /// The palette, set to color tracks. Choosing Track > Assign Track Color also deselects all regions,
+    /// so it comes before every color: an open palette colors selected regions instead (measured on Logic 13).
+    private func trackPalette() async -> Result<AXUIElement, AXFailure> {
+        let wasOpen = Self.colorPalette() != nil
+        if let failure = await pressMenu(["Track", "Assign Track Color…"]) {
+            guard failure.allowFallback else { return .failure(AXFailure(failure.message)) }
+            // Older Logic versions open the same palette from View > Show Colors.
+            if !wasOpen, await pressMenu(["View", "Show Colors"]) != nil { return .failure(AXFailure(failure.message)) }
+        }
+        guard let palette = await AXHelpers.poll(seconds: 2, Self.colorPalette) else {
+            return .failure(AXFailure("Logic's color palette did not open"))
+        }
+        if !wasOpen {
+            openedPalette = palette
+            // A newly opened palette is still moving into place.
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return .failure(AXFailure("Cancelled")) }
+        }
+        return .success(palette)
+    }
+
+    /// Where to click for each color.
+    private static func swatches(in palette: AXUIElement) -> [CGPoint] {
+        let cells = AXHelpers.findAllDescendants(of: palette, maxDepth: 4)
+            .filter { AXHelpers.getChildren($0).isEmpty && actions($0).contains(kAXPressAction) }
+        return SessionOrganizer.paletteSwatches(cells.compactMap { cell -> (AXUIElement, CGPoint)? in
+            guard let value: AXValue = AXHelpers.getAttribute(cell, kAXPositionAttribute) else { return nil }
+            var origin = CGPoint.zero
+            return AXValueGetValue(value, .cgPoint, &origin) ? (cell, origin) : nil
+        }).map(\.1)
     }
 
     /// Close the palette and the undo history if this server opened them.
@@ -1076,8 +1113,7 @@ actor AccessibilityChannel: Channel {
         let headers = rows.map { StackKind.Header($0, size: AXHelpers.frame($0.element)?.size) }
         let others = headers.indices.filter { $0 != index }.map { headers[$0] }
         return StackKind.of(headers[index], among: others).mapError {
-            AXFailure("Stack \(index) is not proven to be a folder stack, so nothing was changed. Flattening a summing stack "
-                + "deletes its channel strip and plug-ins. \($0.message)")
+            AXFailure("Could not prove that stack \(index) is a folder stack, so nothing was changed. \($0.message)")
         }
     }
 
@@ -1099,41 +1135,79 @@ actor AccessibilityChannel: Channel {
     /// Logic's track numbers. The arrow ignores AXPress (measured on Logic 13),
     /// so this clicks it.
     private func closeStacks() async -> ChannelResult {
-        var closed = 0
+        let (closed, problem) = await closeOpenStacks()
+        return problem.map { .error($0) } ?? .success("{\"closed\":\(closed.count)}")
+    }
+
+    /// Close every open stack. Returns the track numbers of the ones it closed, and why it stopped, if it did.
+    private func closeOpenStacks() async -> (closed: [Int], problem: String?) {
+        var closed: [Int] = []
         for _ in 0..<100 {
-            if let failure = await ProjectWindow.writeError() { return .error(failure) }
-            let open: AXUIElement?
-            switch Self.openStackArrow() {
-            case .success(let arrow): open = arrow
-            case .failure(let failure): return .error(failure.message)
+            switch Self.openStack() {
+            case .failure(let failure): return (closed, failure.message)
+            case .success(nil): return (closed, nil)
+            case .success(let stack?):
+                if let problem = await setStack(number: stack, open: false) { return (closed, problem) }
+                closed.append(stack)
             }
-            guard let arrow = open else { return .success("{\"closed\":\(closed)}") }
-            guard await ProcessUtils.ensureLogicFrontmost() else {
-                return .error("Could not bring Logic Pro to the front to close a track stack")
-            }
-            // Some Logic versions close a stack on AXPress; Logic 13 needs a real click.
-            if let failure = await ProjectWindow.writeError() { return .error(failure) }
-            AXHelpers.performAction(arrow, kAXPressAction)
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return .error("Cancelled") }
-            if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == 1 {
-                if let problem = await Self.click(arrow) {
-                    return .error("Could not close a track stack: \(problem)")
-                }
-            }
-            let shut = await AXHelpers.poll(seconds: 2) {
-                (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == 0 ? true : nil
-            } != nil
-            guard shut else { return .error("Clicked a track stack's arrow but the stack stayed open") }
-            closed += 1
         }
-        return .error("Could not close all track stacks")
+        return (closed, "Could not close all track stacks")
+    }
+
+    /// The track list as it reads with every stack closed, so each stack's tracks show up as a gap in
+    /// the numbers. Stacks that were open are open again afterwards.
+    private func readWithStacksClosed() async -> ChannelResult {
+        let (closed, problem) = await closeOpenStacks()
+        let result: ChannelResult
+        if let problem {
+            result = .error(problem)
+        } else {
+            switch AXReadBudget.run(seconds: 20, getTracks) {
+            case .success(let tracks): result = tracks
+            case .failure(let exhausted): result = .error(exhausted.message)
+            }
+        }
+        for number in closed {
+            if let problem = await setStack(number: number, open: true) {
+                return .error("\(problem). Stack number \(number) was open before; open it in Logic. Nothing else was changed.")
+            }
+        }
+        return result
+    }
+
+    /// Open or close the stack with this track number. Returns why it could not, or nil.
+    private func setStack(number: Int, open: Bool) async -> String? {
+        let verb = open ? "open" : "close"
+        let header = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow)?.first {
+            AXValueExtractors.trackNumber(fromHeaderDescription: $0.description) == number
+        }
+        guard let arrow = header.flatMap({ AXValueExtractors.stackArrow($0.element) }) else {
+            return "Could not find the stack to \(verb)"
+        }
+        let wanted = open ? 1 : 0
+        guard await ProcessUtils.ensureLogicFrontmost() else {
+            return "Could not bring Logic Pro to the front to \(verb) a track stack"
+        }
+        if let failure = await ProjectWindow.writeError() { return failure }
+        if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == wanted { return nil }
+        // Some Logic versions take AXPress here; Logic 13 needs a real click.
+        AXHelpers.performAction(arrow, kAXPressAction)
+        do { try await Task.sleep(for: .milliseconds(100)) } catch { return "Cancelled" }
+        if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue != wanted, let problem = await Self.click(arrow) {
+            return "Could not \(verb) a track stack: \(problem)"
+        }
+        let changed = await AXHelpers.poll(seconds: 2) {
+            (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == wanted ? true : nil
+        } != nil
+        return changed ? nil : "Clicked a track stack's arrow but the stack did not \(verb)"
     }
 
     static func hasOpenStacks() -> Bool? {
-        try? openStackArrow().get() != nil
+        try? openStack().get() != nil
     }
 
-    private static func openStackArrow() -> Result<AXUIElement?, AXFailure> {
+    /// The track number of the first open stack.
+    private static func openStack() -> Result<Int?, AXFailure> {
         bounded {
             guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(noTrackList)) }
             for row in rows {
@@ -1141,7 +1215,11 @@ actor AccessibilityChannel: Channel {
                 if isStack {
                     guard let arrow = row.children.first(where: { $0.role == kAXDisclosureTriangleRole }),
                           let value = arrow.value as? NSNumber else { return .failure(AXFailure("Cannot read the stack arrow")) }
-                    if value.intValue == 1 { return .success(arrow.element) }
+                    guard value.intValue == 1 else { continue }
+                    guard let number = AXValueExtractors.trackNumber(fromHeaderDescription: row.description) else {
+                        return .failure(AXFailure("Cannot read a stack's track number"))
+                    }
+                    return .success(number)
                 }
             }
             return .success(nil)
@@ -1184,7 +1262,7 @@ actor AccessibilityChannel: Channel {
                 }
                 return Self.stackKind(at: index, in: rows).flatMap {
                     $0 == .folder ? .success(command) : .failure(AXFailure(
-                        "Track \(index) is a summing stack. Flattening it deletes its channel strip and plug-ins, so nothing was changed."))
+                        "Track \(index) is a summing stack, so nothing was changed. Flattening it can cost its channel strip and plug-ins; do it in Logic if you mean to."))
                 }
             }
         }
@@ -1288,7 +1366,7 @@ actor AccessibilityChannel: Channel {
                     Self.trackName(at: index) == name ? name : nil
                 } ?? Self.trackName(at: index)
             }
-            if let failure { return .error(failure) }
+            if let failure { return .error(Self.dialogProblem() ?? failure) }
         }
         return encodeResult(["track": String(index), "name": name])
     }
@@ -1300,7 +1378,14 @@ actor AccessibilityChannel: Channel {
         }
     }
 
+    /// What an open dialog is asking, if one is open. Logic ignores most commands until it is answered.
+    private static func dialogProblem() -> String? {
+        guard case .open(let dialog) = AXLogicProElements.dialogScan() else { return nil }
+        return "Logic is showing a dialog: \(AXLogicProElements.describeDialog(dialog)). Answer it, then try again."
+    }
+
     private func typeName(_ name: String, over oldName: String, track index: Int) async -> TrackRename.Attempt {
+        if let dialog = Self.dialogProblem() { return .refused(dialog) }
         if let failure = await selectTracks([index]) { return .refused(failure) }
         var field: AXUIElement?
         if let failure = await pressMenu(["Track", "Rename Track"]) {

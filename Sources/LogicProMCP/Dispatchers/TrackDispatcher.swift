@@ -142,7 +142,7 @@ struct TrackDispatcher {
             let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(index)])
             guard kind.isSuccess else { return error(kind.message) }
             guard kind.message.contains("\"folder\"") else {
-                return error("Track \(index) is a summing stack. Flattening it deletes its channel strip and plugins, so do it in Logic if you mean to.")
+                return error("Track \(index) is a summing stack, so nothing was changed. Flattening it can cost its channel strip and plug-ins; do it in Logic if you mean to.")
             }
             let result = await router.route(operation: "track.flatten_stack", params: ["index": String(index)])
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
@@ -263,7 +263,7 @@ struct TrackDispatcher {
     /// Logic has no command that moves a track into or out of a stack, so this
     /// flattens the folder stack and stacks the new set of tracks again. It works
     /// in Logic's track numbers, which stay put while stacks open and close.
-    /// Summing stacks are refused: flattening one deletes its channel strip and plugins.
+    /// Summing stacks are refused: flattening one can cost its channel strip and plug-ins.
     private static func changeStackMembers(
         stack: Int,
         adding: [Int],
@@ -283,21 +283,26 @@ struct TrackDispatcher {
             return error("Track \(bad) cannot be moved in or out of stack \(stack)")
         }
         if let nested = adding.first(where: { before[$0].isStack }) {
-            return error("Track \(nested) is a stack itself")
+            return error("Track \(nested) is a stack, and a stack cannot go inside another one. To move tracks from it, open it in Logic, read logic://tracks for their indices, and try again.")
         }
         let addNumbers = adding.compactMap { before[$0].number }
         let removeNumbers = removing.compactMap { before[$0].number }
 
-        let closed = await router.route(operation: "track.close_stacks")
-        guard closed.isSuccess else { return error(closed.message) }
-        let tracks: [TrackState]
-        switch await refreshTracks(router: router, cache: cache) {
-        case .success(let fresh): tracks = fresh
-        case .failure(let message): return error(message)
+        // Settle this first, while the stacks are as the user left them.
+        let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(stack)])
+        guard kind.isSuccess else { return error(kind.message) }
+        guard kind.message.contains("\"folder\"") else {
+            return error("Stack \(stack) is a summing stack, so nothing was changed. Rebuilding it can cost its channel strip and plug-ins; drag its tracks in or out in Logic.")
+        }
+
+        let read = await router.route(operation: "track.read_closed")
+        guard read.isSuccess else { return error(read.message) }
+        guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(read.message.utf8)) else {
+            return error("Could not read the track list")
         }
         let contents = SessionOrganizer.stackContents(tracks)
         guard let stackRow = tracks.firstIndex(where: { $0.number == stackNumber }) else {
-            return error("Could not find stack \(stack) again after closing the stacks")
+            return error("Could not find stack \(stack) with the stacks closed. Nothing was changed.")
         }
         // A closed stack's tracks are the numbers it skips. Nothing follows the last stack, so its
         // tracks are counted from the list read before it was closed, and again once it is flat.
@@ -308,16 +313,14 @@ struct TrackDispatcher {
         guard isLast || members != nil else {
             return error("Could not count the tracks in stack \(stack)")
         }
+        func row(_ number: Int) -> String {
+            before.firstIndex { $0.number == number }.map { "Track \($0) ('\(before[$0].name)')" } ?? "Track number \(number)"
+        }
         if let outsider = removeNumbers.first(where: { members?.contains($0) != true }) {
-            return error("Track number \(outsider) is not in stack \(stack)")
+            return error("\(row(outsider)) is not in stack \(stack). Open the stack in Logic and read logic://tracks for the indices of its tracks.")
         }
         if let taken = addNumbers.first(where: { number in contents.values.contains { $0.contains(number) } }) {
-            return error("Track number \(taken) is already in a stack")
-        }
-        let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(stackRow)])
-        guard kind.isSuccess else { return error(kind.message) }
-        guard kind.message.contains("\"folder\"") else {
-            return error("Stack \(stack) is a summing stack. Rebuilding it would delete its channel strip and plugins, so add or remove its tracks in Logic by dragging.")
+            return error("\(row(taken)) is already in a stack. Take it out with stack_remove first.")
         }
         func rebuilt(_ members: ClosedRange<Int>) -> [Int]? {
             SessionOrganizer.rebuildNumbers(
@@ -327,7 +330,7 @@ struct TrackDispatcher {
         if let members, rebuilt(members) == nil {
             return error("That would leave stack \(stack) empty. Use flatten_stack to remove the stack.")
         }
-        let flattened = await router.route(operation: "track.flatten_stack", params: ["index": String(stackRow)])
+        let flattened = await router.route(operation: "track.flatten_stack", params: ["index": String(stack)])
         guard flattened.isSuccess else { return error(flattened.message) }
         let loose: [TrackState]
         switch await refreshTracks(router: router, cache: cache) {

@@ -21,7 +21,7 @@ struct TrackColorResult: Codable, Equatable {
             (changed, note) = (nil, "Sent once, but not confirmed: Logic recorded no change, and another window then covered its palette.")
         case .nothing?:
             (changed, note) = (false, "Logic recorded no change, so these tracks most likely have this color already.")
-        case .other?:
+        case .other?, .recordedForRegions?:
             (changed, note) = (nil, "Sent, but not confirmed: Logic's undo history changed in another way at the same time.")
         case nil:
             (changed, note) = (nil, "Sent, but not confirmed: Logic's undo history could not be read.")

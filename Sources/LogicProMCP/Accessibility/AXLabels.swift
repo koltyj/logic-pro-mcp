@@ -62,6 +62,8 @@ enum AXLabels {
 
     // MARK: Main window regions
     static let controlBar = make("controlBar", ["Control Bar", "控制列"])
+    /// The area with the regions, next to the track headers.
+    static let tracksContents = make("tracksContents", ["Tracks contents"])
     static let tracksHeader = make("tracksHeader", ["Tracks header", "音軌 標題"])
     static let mixer = make("mixer", ["Mixer", "混音器"])
     static let markerList = make("markerList", ["Marker List"])
@@ -114,7 +116,7 @@ enum AXLabels {
     /// pass "Cycle"/"Mute"/... keep working in every language.
     static func label(forEnglishName name: String) -> AXLabel {
         let known: [AXLabel] = [
-            controlBar, tracksHeader, mixer, volumeFader, pan, eq, masterStrip,
+            controlBar, tracksHeader, tracksContents, mixer, volumeFader, pan, eq, masterStrip,
             stereoOutStrip, bypass, onState, mute, solo, trackStack, recordEnable, record,
             hasFocus, play, stop, inputMonitoring, cycle, metronome, tempo, ok, replace,
         ]
