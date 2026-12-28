@@ -130,26 +130,48 @@ jobs:
           shasum -a 256 LogicProMCP-macOS-universal.tar.gz > SHA256SUMS.txt
           shasum -a 256 LogicProMCP >> SHA256SUMS.txt
           shasum -a 256 logic-pro-mcp.mcpb logic-pro-mcp-listing-linux-* >> SHA256SUMS.txt
-          sha="$(shasum -a 256 logic-pro-mcp.mcpb | cut -d' ' -f1)"
-          jq --arg sha "$sha" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/logic-pro-mcp.mcpb" \
-            '.packages[0].fileSha256 = $sha | .packages[0].identifier = $url' server.json > server.release.json
 
-      - name: Verify the packaged signatures
+      - name: Verify the signature and the packaged copies
         run: |
           set -euo pipefail
-          mkdir -p verify/tarball verify/mcpb
-          tar xzf LogicProMCP-macOS-universal.tar.gz -C verify/tarball
-          unzip -q logic-pro-mcp.mcpb -d verify/mcpb
           # Signed by this team with a Developer ID Application certificate that Apple issued.
           requirement='identifier "io.github.koltyj.logic-pro-mcp" and anchor apple generic
             and certificate 1[field.1.2.840.113635.100.6.2.6] exists
             and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
-            and certificate leaf[subject.OU] = "692AK23FDT"'
-          for binary in LogicProMCP verify/tarball/LogicProMCP verify/mcpb/server/LogicProMCP; do
-            codesign --verify --strict --all-architectures --verbose=2 -R "=$requirement" "$binary"
+            and certificate leaf[subject.OU] = "692AK23FDT"
+            and entitlement["com.apple.security.automation.apple-events"] exists'
+          for arch in arm64 x86_64; do
+            codesign --verify --strict --verbose=2 -a "$arch" -R "=$requirement" LogicProMCP
+            details="$(codesign --display --verbose=2 -a "$arch" LogicProMCP 2>&1)"
+            grep -E '^CodeDirectory .*flags=[^ ]*[(,]runtime[,)]' <<< "$details" || { echo "$arch has no hardened runtime"; exit 1; }
+            grep '^Timestamp=' <<< "$details" || { echo "$arch has no secure timestamp"; exit 1; }
           done
 
+          mkdir -p verify/tarball verify/mcpb
+          tar xzf LogicProMCP-macOS-universal.tar.gz -C verify/tarball
+          unzip -q logic-pro-mcp.mcpb -d verify/mcpb
+          cmp LogicProMCP verify/tarball/LogicProMCP
+          cmp LogicProMCP verify/mcpb/server/LogicProMCP
+
+      - name: Look for an earlier release of this tag
+        # Packing again gives the .mcpb a new checksum, and the registry can't change the one it holds.
+        # So a rerun leaves published files alone. A draft is an unfinished upload and is safe to replace.
+        id: earlier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          published="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[]
+            | select(.tag_name == env.GITHUB_REF_NAME and (.draft | not) and any(.assets[]; .name == "logic-pro-mcp.mcpb"))
+            | .html_url')"
+          if [[ -n "$published" ]]; then
+            echo "Keeping the files already published at $published"
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern logic-pro-mcp.mcpb --clobber
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+
       - name: Create GitHub Release
+        if: steps.earlier.outputs.published == ''
         uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           generate_release_notes: true
@@ -164,7 +186,10 @@ jobs:
       - name: Publish to the MCP registry
         run: |
           set -euo pipefail
+          sha="$(shasum -a 256 logic-pro-mcp.mcpb | cut -d' ' -f1)"
+          jq --arg sha "$sha" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/logic-pro-mcp.mcpb" \
+            '.packages[0].fileSha256 = $sha | .packages[0].identifier = $url' server.json > server.release.json
+          mv server.release.json server.json
           brew install mcp-publisher
           mcp-publisher login github-oidc
-          mv server.release.json server.json
-          mcp-publisher publish
+          mcp-publisher publish --skip-existing
