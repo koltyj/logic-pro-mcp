@@ -12,12 +12,13 @@ actor MIDIEngine {
     private var additionalVirtualPortNames: Set<String> = []
     private var isRunning = false
 
-    /// Stream of inbound MIDI packets from Logic Pro via the virtual destination.
+    /// Inbound MIDI events from Logic Pro via the virtual destination.
+    /// Nothing reads them yet, so only the newest 64 are kept.
     let inboundMessages: AsyncStream<MIDIFeedback.Event>
     private let inboundContinuation: AsyncStream<MIDIFeedback.Event>.Continuation
 
     init() {
-        let (stream, continuation) = AsyncStream<MIDIFeedback.Event>.makeStream()
+        let (stream, continuation) = AsyncStream<MIDIFeedback.Event>.makeStream(bufferingPolicy: .bufferingNewest(64))
         self.inboundMessages = stream
         self.inboundContinuation = continuation
     }
@@ -52,11 +53,9 @@ actor MIDIEngine {
 
         // Virtual destination — Logic sends data here for us to receive.
         let sinkName = ServerConfig.virtualMIDISinkName as CFString
-        let continuation = self.inboundContinuation
-        status = MIDIDestinationCreateWithBlock(client, sinkName, &virtualDestination) { packetList, _ in
-            let packets = packetList.pointee
-            MIDIFeedback.parse(packetList: packets, into: continuation)
-        }
+        status = MIDIDestinationCreateWithBlock(
+            client, sinkName, &virtualDestination, MIDIFeedback.receiveBlock(into: inboundContinuation)
+        )
         guard status == noErr else {
             throw MIDIEngineError.destinationCreationFailed(status)
         }
@@ -130,11 +129,9 @@ actor MIDIEngine {
             throw MIDIEngineError.sourceCreationFailed(status)
         }
 
-        let continuation = self.inboundContinuation
-        status = MIDIDestinationCreateWithBlock(client, destinationName, &destination) { packetList, _ in
-            let packets = packetList.pointee
-            MIDIFeedback.parse(packetList: packets, into: continuation)
-        }
+        status = MIDIDestinationCreateWithBlock(
+            client, destinationName, &destination, MIDIFeedback.receiveBlock(into: inboundContinuation)
+        )
         guard status == noErr else {
             MIDIEndpointDispose(source)
             throw MIDIEngineError.destinationCreationFailed(status)
