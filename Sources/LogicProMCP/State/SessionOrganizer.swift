@@ -68,14 +68,24 @@ enum SessionOrganizer {
         category.keywords.map { ($0, category) }
     })
 
+    private static func instrumentWord(_ word: String) -> String {
+        if instruments[word] != nil { return word }
+        if word.hasSuffix("s") {
+            let singular = String(word.dropLast())
+            if instruments[singular] != nil || singular == "lib" { return singular }
+        }
+        for suffix in ["l", "r", "di", "dbl"] where word.hasSuffix(suffix) {
+            let stem = String(word.dropLast(suffix.count))
+            if ["oh", "hh", "sn", "kk", "gtr", "agtr", "egtr", "bv", "lv", "bgv", "vox", "bs"].contains(stem) {
+                return stem
+            }
+        }
+        return word
+    }
+
     static func category(name: String, type: TrackType) -> Category {
         let words = name.replacing(/([a-z])([A-Z])/) { "\($0.1) \($0.2)" }
-            .lowercased().matches(of: /\p{L}+|\d+|[+&\/]/).map { match in
-                let word = String(match.output)
-                guard instruments[word] == nil, word.hasSuffix("s") else { return word }
-                let singular = String(word.dropLast())
-                return instruments[singular] != nil || singular == "lib" ? singular : word
-            }
+            .lowercased().matches(of: /\p{L}+|\d+|[+&\/]/).map { instrumentWord(String($0.output)) }
         var groups = Set<Category>()
         var section = false
         var index = 0

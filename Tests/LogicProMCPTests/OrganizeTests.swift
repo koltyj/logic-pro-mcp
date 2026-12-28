@@ -147,6 +147,8 @@ final class SessionOrganizerTests: XCTestCase {
         for (label, group): (String, SessionOrganizer.Category) in [
             ("Bass + Guitar", .other), ("Vocal & Synth", .other), ("Kick + Riser", .other),
             ("808 HH", .drums), ("Vocal Pads", .synths), ("Bass Sax", .orchestral),
+            ("OHL", .drums), ("OHR", .drums), ("GTRDI", .guitars), ("BVdbl2", .vocals),
+            ("Rider", .other), ("Snarl", .other), ("Letters", .other),
             ("LeadVoxDbl", .vocals), ("Rhds2", .keys), ("OH01", .drums),
         ] {
             XCTAssertEqual(SessionOrganizer.category(name: label, type: .audio), group, label)
