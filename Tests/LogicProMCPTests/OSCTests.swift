@@ -83,12 +83,35 @@ final class OSCServerTests: XCTestCase {
         XCTAssertEqual(addresses, ["/loopback"])
     }
 
+    func testKeepsOnlyTheNewestMessagesWhenNothingReadsThem() async throws {
+        let port = try freeUDPPort()
+        let server = OSCServer(port: port)
+        try await server.start()
+        try await Task.sleep(for: .milliseconds(300))
+
+        for batch in 0..<20 {
+            send((0..<20).map { "/\(batch * 20 + $0)" }, to: "127.0.0.1", port: port)
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        await server.stop()
+
+        let count = await server.messages.reduce(0) { total, _ in total + 1 }
+        XCTAssertEqual(count, 64)
+    }
+
     private func send(_ address: String, to host: String, port: UInt16) {
+        send([address], to: host, port: port)
+    }
+
+    private func send(_ addresses: [String], to host: String, port: UInt16) {
         let descriptor = socket(AF_INET, SOCK_DGRAM, 0)
         defer { close(descriptor) }
-        let data = OSCMessage(address: address).encode()
-        withSocketAddress(host, port: port) { pointer, length in
-            _ = data.withUnsafeBytes { sendto(descriptor, $0.baseAddress, $0.count, 0, pointer, length) }
+        for address in addresses {
+            let data = OSCMessage(address: address).encode()
+            withSocketAddress(host, port: port) { pointer, length in
+                _ = data.withUnsafeBytes { sendto(descriptor, $0.baseAddress, $0.count, 0, pointer, length) }
+            }
         }
     }
 

@@ -43,7 +43,10 @@ enum PermissionChecker {
             lines.append("Accessibility: \(accessibility ? "granted" : "NOT GRANTED")")
             lines.append("Automation (Logic Pro): \(automation.describedStatus)")
             if !accessibility {
-                lines.append("  → System Settings > Privacy & Security > Accessibility → add your terminal app")
+                lines.append("  → System Settings > Privacy & Security > Accessibility")
+                lines.append("    Started from a terminal: add your terminal app")
+                lines.append("    Started by Claude Desktop: add LogicProMCP itself, at \(Bundle.main.executablePath ?? CommandLine.arguments[0])")
+                lines.append("    macOS 27 reportedly calls this list \"Device Control and Data Access\"")
             }
             switch automation {
             case .denied:

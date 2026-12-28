@@ -16,6 +16,9 @@ enum MIDIFeedback {
         case unknown([UInt8])
     }
 
+    /// Longest SysEx kept, in bytes. A longer one is dropped.
+    private static let maxSysExLength = 1 << 20
+
     /// Receive block for one virtual destination.
     ///
     /// CoreMIDI splits a long SysEx across separate packet lists, so the block keeps the unfinished part
@@ -49,6 +52,13 @@ enum MIDIFeedback {
 
             if !pendingSysEx.isEmpty {
                 if byte < 0x80 || byte == 0xF7 {
+                    guard pendingSysEx.count < maxSysExLength else {
+                        Log.warn("Dropped a SysEx longer than \(maxSysExLength) bytes", subsystem: "midi")
+                        // With nothing pending, the rest of it is skipped as data without a status byte.
+                        pendingSysEx = []
+                        i += 1
+                        continue
+                    }
                     pendingSysEx.append(byte)
                     i += 1
                     if byte == 0xF7 {

@@ -6,13 +6,13 @@ actor OSCServer {
     private let port: NWEndpoint.Port
     private var listener: NWListener?
 
-    /// Stream of inbound OSC messages.
+    /// Inbound OSC messages. Nothing reads them yet, so only the newest 64 are kept.
     let messages: AsyncStream<OSCMessage>
     private let continuation: AsyncStream<OSCMessage>.Continuation
 
     init(port: UInt16 = ServerConfig.oscReceivePort) {
         self.port = NWEndpoint.Port(rawValue: port)!
-        let (stream, continuation) = AsyncStream<OSCMessage>.makeStream()
+        let (stream, continuation) = AsyncStream<OSCMessage>.makeStream(bufferingPolicy: .bufferingNewest(64))
         self.messages = stream
         self.continuation = continuation
     }

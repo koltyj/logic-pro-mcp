@@ -12,12 +12,13 @@ actor MIDIEngine {
     private var additionalVirtualPortNames: Set<String> = []
     private var isRunning = false
 
-    /// Stream of inbound MIDI packets from Logic Pro via the virtual destination.
+    /// Inbound MIDI events from Logic Pro via the virtual destination.
+    /// Nothing reads them yet, so only the newest 64 are kept.
     let inboundMessages: AsyncStream<MIDIFeedback.Event>
     private let inboundContinuation: AsyncStream<MIDIFeedback.Event>.Continuation
 
     init() {
-        let (stream, continuation) = AsyncStream<MIDIFeedback.Event>.makeStream()
+        let (stream, continuation) = AsyncStream<MIDIFeedback.Event>.makeStream(bufferingPolicy: .bufferingNewest(64))
         self.inboundMessages = stream
         self.inboundContinuation = continuation
     }

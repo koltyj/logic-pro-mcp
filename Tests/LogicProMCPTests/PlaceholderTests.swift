@@ -2,6 +2,12 @@ import XCTest
 @testable import LogicProMCP
 
 final class PlaceholderTests: XCTestCase {
+    func testAccessibilityHelpCoversTerminalAndClaudeDesktop() {
+        let summary = PermissionChecker.PermissionStatus(accessibility: false, automation: .granted).summary
+        XCTAssertTrue(summary.contains("Started from a terminal: add your terminal app"), summary)
+        XCTAssertTrue(summary.contains("Started by Claude Desktop: add LogicProMCP itself"), summary)
+    }
+
     func testAutomationPermissionStatus() {
         let granted = PermissionChecker.PermissionStatus(
             accessibility: true,
