@@ -109,7 +109,10 @@ struct OrganizeDispatcher {
         var requested = Set<String>()
         for (index, name) in options.names where !SessionOrganizer.isOutput(tracks[index]) {
             guard requested.insert(name.lowercased()).inserted,
-                  !tracks.contains(where: { $0.id != index && $0.name.lowercased() == name.lowercased() }) else {
+                  !tracks.contains(where: {
+                      $0.id != index && $0.name.lowercased() == name.lowercased()
+                          && (options.names[$0.id] == nil || SessionOrganizer.isOutput($0))
+                  }) else {
                 return beforePlan("The name '\(name)' is already in use. Choose distinct track names.")
             }
         }

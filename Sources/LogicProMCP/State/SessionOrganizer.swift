@@ -68,11 +68,15 @@ enum SessionOrganizer {
         category.keywords.map { ($0, category) }
     })
 
+    private static let sections: Set<String> = ["hook", "verse", "chorus", "bridge", "prechorus", "intro", "outro", "backing"]
+
     private static func instrumentWord(_ word: String) -> String {
         if instruments[word] != nil { return word }
         if word.hasSuffix("s") {
-            let singular = String(word.dropLast())
-            if instruments[singular] != nil || singular == "lib" { return singular }
+            for singular in [String(word.dropLast()), word.hasSuffix("es") ? String(word.dropLast(2)) : ""]
+            where instruments[singular] != nil || sections.contains(singular) || singular == "lib" {
+                return singular
+            }
         }
         for suffix in ["l", "r", "di", "dbl"] where word.hasSuffix(suffix) {
             let stem = String(word.dropLast(suffix.count))
@@ -94,8 +98,11 @@ enum SessionOrganizer {
             let next = index + 1 < words.count ? words[index + 1] : ""
             index += 1
             switch (word, next) {
+            case ("acoustic", _) where instruments[next] != nil && instruments[next] != .guitars:
+                continue
             case ("bass", "drum"),
-                 ("808", _) where instruments[next] == .drums:
+                 ("808", _) where instruments[next] == .drums,
+                 (_, "808") where instruments[word] == .drums:
                 groups.insert(.drums)
             case ("bass", "gtr"), ("bass", "guitar"), ("bass", "synth"), ("synth", "bass"), ("string", "bass"):
                 groups.insert(.bass)
@@ -110,7 +117,7 @@ enum SessionOrganizer {
             default:
                 if let group = instruments[word] {
                     groups.insert(group)
-                } else if ["hook", "verse", "chorus", "bridge", "prechorus", "intro", "outro", "backing", "backings"].contains(word) {
+                } else if sections.contains(word) {
                     section = true
                 }
                 continue
@@ -163,7 +170,7 @@ enum SessionOrganizer {
             }
             groups.insert(category(name: String(rest), type: .audio))
         }
-        return groups.subtracting([.other]).count >= 2 ? prefix : ""
+        return groups.subtracting([.other]).count >= (delimited ? 1 : 2) ? prefix : ""
     }
 
     struct Rename: Equatable, Sendable {
