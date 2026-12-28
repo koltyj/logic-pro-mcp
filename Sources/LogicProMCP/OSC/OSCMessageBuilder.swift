@@ -56,32 +56,26 @@ struct OSCMessage: Sendable {
 
     /// Attempt to decode an OSC 1.0 message from raw data.
     static func decode(_ data: Data) -> OSCMessage? {
-        var offset = 0
+        var reader = OSCReader(remaining: [UInt8](data)[...])
 
-        guard let address = readOSCString(data, offset: &offset) else { return nil }
-        guard let typeTags = readOSCString(data, offset: &offset) else { return nil }
+        guard let address = reader.string(), let typeTags = reader.string() else { return nil }
         guard typeTags.hasPrefix(",") else { return nil }
 
         var arguments: [OSCArgument] = []
         for tag in typeTags.dropFirst() {
             switch tag {
             case "i":
-                guard let value: Int32 = readBigEndian(data, offset: &offset) else { return nil }
-                arguments.append(.int(value))
+                guard let bits = reader.bigEndian32() else { return nil }
+                arguments.append(.int(Int32(bitPattern: bits)))
             case "f":
-                guard let bits: UInt32 = readBigEndian(data, offset: &offset) else { return nil }
+                guard let bits = reader.bigEndian32() else { return nil }
                 arguments.append(.float(Float(bitPattern: bits)))
             case "s":
-                guard let value = readOSCString(data, offset: &offset) else { return nil }
+                guard let value = reader.string() else { return nil }
                 arguments.append(.string(value))
             case "b":
-                guard let size: Int32 = readBigEndian(data, offset: &offset) else { return nil }
-                let count = Int(size)
-                guard offset + count <= data.count else { return nil }
-                let blob = data[offset..<(offset + count)]
-                offset += count
-                // Skip padding.
-                offset += (4 - (count % 4)) % 4
+                guard let bits = reader.bigEndian32(),
+                      let blob = reader.padded(Int(Int32(bitPattern: bits))) else { return nil }
                 arguments.append(.blob(Data(blob)))
             default:
                 // Unknown type tag — skip decoding.
@@ -121,21 +115,29 @@ private func bigEndianBytes(_ value: UInt32) -> Data {
 
 // MARK: - Decoding Helpers
 
-/// Read a null-terminated, 4-byte-padded OSC string.
-private func readOSCString(_ data: Data, offset: inout Int) -> String? {
-    guard let nullIndex = data[offset...].firstIndex(of: 0) else { return nil }
-    let stringBytes = data[offset..<nullIndex]
-    guard let string = String(bytes: stringBytes, encoding: .utf8) else { return nil }
-    let rawLength = nullIndex - offset + 1 // include null terminator
-    offset += rawLength + ((4 - (rawLength % 4)) % 4)
-    return string
-}
+/// Reads OSC fields from the front of a packet. Every read goes through `take`, the only bounds check.
+private struct OSCReader {
+    var remaining: ArraySlice<UInt8>
 
-/// Read a big-endian integer type from data.
-private func readBigEndian<T: FixedWidthInteger>(_ data: Data, offset: inout Int) -> T? {
-    let size = MemoryLayout<T>.size
-    guard offset + size <= data.count else { return nil }
-    let slice = data[offset..<(offset + size)]
-    offset += size
-    return slice.withUnsafeBytes { $0.loadUnaligned(as: T.self) }.bigEndian
+    private mutating func take(_ count: Int) -> ArraySlice<UInt8>? {
+        guard count >= 0, count <= remaining.count else { return nil }
+        defer { remaining = remaining.dropFirst(count) }
+        return remaining.prefix(count)
+    }
+
+    /// Read `count` bytes and the padding up to the next 4-byte boundary, which OSC 1.0 requires.
+    mutating func padded(_ count: Int) -> ArraySlice<UInt8>? {
+        guard let bytes = take(count), take((4 - count % 4) % 4) != nil else { return nil }
+        return bytes
+    }
+
+    mutating func string() -> String? {
+        guard let end = remaining.firstIndex(of: 0),
+              let bytes = padded(end - remaining.startIndex + 1) else { return nil }
+        return String(bytes: bytes.dropLast(), encoding: .utf8)
+    }
+
+    mutating func bigEndian32() -> UInt32? {
+        take(4)?.reduce(0) { $0 << 8 | UInt32($1) }
+    }
 }

@@ -30,6 +30,9 @@ if [[ -n "$PROJECT_DIR" && -f "$PROJECT_DIR/Package.swift" ]] \
         echo "ERROR: Build failed — binary not found"
         exit 1
     fi
+    # The linker signs only the arm64 half of a universal build.
+    codesign --force --sign - --identifier io.github.koltyj.logic-pro-mcp "$BUILT_BINARY"
+    codesign --verify --strict --all-architectures "$BUILT_BINARY"
     sudo install -m 0755 "$BUILT_BINARY" "$INSTALL_DIR/$BINARY_NAME"
 else
     echo "Downloading latest release..."
