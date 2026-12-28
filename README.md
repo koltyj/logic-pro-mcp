@@ -102,12 +102,12 @@ Each command routes through the fastest available channel, with automatic fallba
 
 | URI | Description | Refresh |
 |-----|-------------|---------|
-| `logic://transport/state` | Playing/recording/tempo/position/cycle | 500ms |
-| `logic://tracks` | All tracks: mute/solo/arm, color, stack membership | 2s |
-| `logic://tracks/{index}` | Single track detail | 2s |
-| `logic://mixer` | All channel strips: volume, pan, plugins | 2s |
-| `logic://project/info` | Project name, sample rate, time sig | 5s |
-| `logic://midi/ports` | Available MIDI ports | 10s |
+| `logic://transport/state` | Playing/recording/tempo/position/cycle | at most 1s old |
+| `logic://tracks` | All tracks: mute/solo/arm, color, stack membership | read live |
+| `logic://tracks/{index}` | Single track detail | read live |
+| `logic://mixer` | All channel strips: volume, pan, plugins | read live, needs the Mixer open |
+| `logic://project/info` | Project name, sample rate, time sig | read live |
+| `logic://midi/ports` | Available MIDI ports | read live |
 | `logic://system/health` | Channel status, cache, permissions | on-demand |
 
 ## Installation
@@ -192,11 +192,14 @@ launching Logic Pro first if needed.
 
 Two caveats:
 
-- TCC attributes the request to the **responsible process**, not to this binary.
-  Running it in Terminal grants Terminal, not an MCP client that starts the server
-  itself. If the client has its own terminal, run the command there. Otherwise add the
-  client app under Accessibility yourself. `logic_system("permissions")` reports what the
-  client has been granted; it never asks for anything.
+- TCC attributes the request to the **responsible process**. Running it in Terminal grants
+  Terminal, not an MCP client that starts the server itself. If the client has its own
+  terminal, run the command there. `logic_system("permissions")` reports what has been
+  granted; it never asks for anything.
+- With only Claude Desktop, there is no terminal to run it in. Add `LogicProMCP` itself under
+  Accessibility (`logic_system("permissions")` shows its path). Only `save_as` and `quit` need
+  Automation: call `logic_project("save_as", ...)` once with Logic open, choose Allow when macOS
+  asks, then call it again. That last step has not been tested with the one-click bundle yet.
 - Rebuilding changes the binary's cdhash, which invalidates grants keyed to it.
 
 If a request was previously denied, macOS will not ask again until it is reset:
@@ -235,11 +238,16 @@ For full command reference: `logic_system("help", {category: "all"})`
 
 ### State Cache
 
-Background Accessibility polling with adaptive intervals:
+Only the transport is read in the background. Tracks, the Mixer and project info are read when
+a client asks, because in a large session they take thousands of Accessibility calls:
 
-- **Active** (tool used <5s ago): 500ms transport, 2s tracks/mixer
-- **Light** (5-30s idle): 2s all
-- **Idle** (>30s): 5s all, near-zero CPU
+- **Active** (used <5s ago, Logic in front): every 500ms
+- **Light** (5-30s idle, or Logic in the background): every 5s
+- **Idle** (>30s): every 30s
+
+Polling pauses while a command runs. If the last transport reading is over a second old, a
+client gets a new one. If Logic stops answering, a read gives up at the first 2-second timeout
+and says so.
 
 ### Context Efficiency
 
@@ -351,7 +359,7 @@ Sources/LogicProMCP/
   Accessibility/             # AX API wrappers
   MIDI/                      # CoreMIDI engine + MMC
   OSC/                       # UDP client/server
-  State/                     # Cache + adaptive poller
+  State/                     # Cache + transport poller
   Utilities/                 # Logging, permissions, process utils
 ```
 

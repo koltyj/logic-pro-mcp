@@ -20,11 +20,16 @@
 - Commands that lose their target return an error. mute, solo, arm and rename used to act on the first track, goto_position on bar 1, toggle_view on the Mixer, and MIDI commands sent note 60 or value 0.
 - `logic://transport/state` leaves out the parts of the position Logic doesn't show. `logic://mixer` leaves out `plugins` when a strip's inserts can't be read.
 - `logic_navigate` create_marker no longer takes a name. Logic supplies it.
-- While Logic shows a dialog, commands stop and quote it instead of acting behind it.
+- While Logic shows a dialog, commands stop and quote it instead of acting behind it. MIDI and MMC commands still go through.
+- `logic://mixer` returns an error when the Mixer is closed. It used to return an empty list or old values. `logic://project/info` leaves out the tempo or track count when Logic doesn't show it.
+- goto_marker moves the playhead only in the project whose markers it read, and no longer falls back to typing a position.
 
 ### Fixed
 
-- Reading tracks looks in the Tracks pane first and reads at most 200 elements of any other pane, so an open Browser no longer stalls it. One stalled Accessibility call gives up after 2 seconds. (#55)
+- An open Browser no longer stalls reading tracks, and its rows are never reported as tracks. If the track list can't be found, you get an error that says why. (#55)
+- The server puts far less load on Logic. Only the transport is read in the background now. It pauses during commands and slows down when idle or when Logic is in the background. Tracks, the Mixer and project info are read when asked for, each in one pass.
+- If Logic stops answering, a read gives up after the first 2-second timeout and says so. It used to wait on every remaining track and could then report wrong states as real.
+- `logic_project` open gives up waiting for macOS after 30 seconds. save_as no longer holds up other commands while macOS waits for you to allow Automation.
 - `logic://transport/state` reads play, record, tempo and position from Logic 13's Control Bar.
 - Creating, duplicating and deleting tracks brings Logic to the front first, because Logic disables those menu commands in the background.
 - Undo and redo fall back to Cmd+Z and Shift+Cmd+Z when Logic's Edit menu is not in English. Logic can't confirm either.
