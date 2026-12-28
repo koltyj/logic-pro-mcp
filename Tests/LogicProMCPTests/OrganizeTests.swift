@@ -388,6 +388,38 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertEqual(create?.params, ["indices": "0,1", "kind": "folder", "name": "Drums"])
     }
 
+    /// Nothing follows the last stack, so no gap in the numbers shows how many tracks it holds.
+    func testStackRemoveWorksOnTheLastFolderStack() async {
+        var toms = numbered(1, "Toms", 2)
+        toms.isStack = true
+        let open = [numbered(0, "Kick", 1), toms, numbered(2, "Tom 1", 3), numbered(3, "Tom 2", 4), numbered(4, "Tom 3", 5)]
+        let closed = [numbered(0, "Kick", 1), toms]
+        let flat = [numbered(0, "Kick", 1), numbered(1, "Tom 1", 2), numbered(2, "Tom 2", 3), numbered(3, "Tom 3", 4)]
+        let channel = FakeLogicChannel(tracks: flat, script: [open, closed, flat])
+        let (router, cache) = await setUp(channel)
+        let result = await TrackDispatcher.handle(
+            command: "stack_remove", params: ["stack": .int(1), "indices": .array([.int(3)])], router: router, cache: cache
+        )
+        XCTAssertFalse(result.isError == true, text(result))
+        let create = await channel.calls.last
+        XCTAssertEqual(create?.params, ["indices": "1,3", "kind": "folder", "name": "Toms"], "Tom 2 leaves, the others stay")
+    }
+
+    func testStackAddKeepsEveryTrackOfAClosedLastStack() async {
+        var toms = numbered(1, "Toms", 2)
+        toms.isStack = true
+        let closed = [numbered(0, "Kick", 1), toms]
+        let flat = [numbered(0, "Kick", 1), numbered(1, "Tom 1", 2), numbered(2, "Tom 2", 3)]
+        let channel = FakeLogicChannel(tracks: flat, script: [closed, closed, flat])
+        let (router, cache) = await setUp(channel)
+        let result = await TrackDispatcher.handle(
+            command: "stack_add", params: ["stack": .int(1), "indices": .array([.int(0)])], router: router, cache: cache
+        )
+        XCTAssertFalse(result.isError == true, text(result))
+        let create = await channel.calls.last
+        XCTAssertEqual(create?.params["indices"], "0,1,2")
+    }
+
     func testStackAddRefusesSummingStacksBeforeFlattening() async {
         var drums = numbered(0, "Drums", 1)
         drums.isStack = true
@@ -454,7 +486,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
 
         XCTAssertFalse(result.isError == true, text(result))
-        let mutations = await channel.calls.map(\.operation).filter { $0 != "track.get_tracks" }
+        let mutations = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
         XCTAssertEqual(mutations, [
             "track.close_stacks", "track.rename", "track.set_color", "track.set_color", "track.create_stack",
         ], "stacks close first; a new stack takes its first track's color, so it is not colored again")

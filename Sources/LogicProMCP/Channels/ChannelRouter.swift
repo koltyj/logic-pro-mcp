@@ -31,7 +31,9 @@ actor ChannelRouter {
         // play, stop or pause.
         "transport.play":             [.accessibility, .cgEvent],
         "transport.stop":             [.accessibility, .cgEvent],
-        "transport.record":           [.accessibility, .coreMIDI],
+        // Record has no fallback: Logic ignores MMC unless it is set up for it, and a take that
+        // never started must not look like one that did.
+        "transport.record":           [.accessibility],
         "transport.pause":            [.cgEvent],
         "transport.rewind":           [.cgEvent, .coreMIDI],
         "transport.fast_forward":     [.cgEvent, .coreMIDI],
@@ -135,6 +137,7 @@ actor ChannelRouter {
         "project.save_as":            [.appleScript],
         "project.close":              [.accessibility],
         "project.get_info":           [.accessibility],
+        "project.get_identity":       [.accessibility],
         "project.bounce":             [.cgEvent],
         "project.bounce_export":      [.accessibility],
         "project.is_running":         [],  // No channel needed — pure process check
@@ -257,6 +260,7 @@ actor ChannelRouter {
                 return result
             case .error(let msg):
                 Log.debug("\(operation) failed via \(channelID.rawValue): \(msg), trying next", subsystem: "router")
+                if chain.count == 1 { return result }
                 errors.append("\(channelID.rawValue): \(msg)")
             case .terminal(let msg):
                 Log.debug("\(operation) answered conclusively by \(channelID.rawValue): \(msg), not trying others", subsystem: "router")

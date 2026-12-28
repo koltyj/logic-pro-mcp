@@ -30,6 +30,14 @@ struct AXLabel: Sendable, Hashable, CustomStringConvertible {
         }
     }
 
+    /// True when `value` ends with any variant, e.g. "0 Pan" for "pan".
+    func isSuffix(of value: String?) -> Bool {
+        guard let value, !value.isEmpty else { return false }
+        return variants.contains {
+            value.range(of: $0, options: [.caseInsensitive, .anchored, .backwards]) != nil
+        }
+    }
+
     /// True for a menu title such as "Undo Rename Track", but not the "Undo History" submenu.
     func isMenuCommand(_ title: String?) -> Bool {
         isPrefix(of: title) && !variants.contains { title?.hasPrefix("\($0) History") == true }
@@ -60,6 +68,8 @@ enum AXLabels {
 
     // MARK: Channel strip controls
     // The stand-alone Mixer window (Cmd+2) uses the untranslated key "volumeFader".
+    /// The fader in a track header.
+    static let volume = make("volume", ["Volume"])
     static let volumeFader = make("volumeFader", ["volume fader", "volumeFader", "音量推子"])
     static let pan = make("pan", ["pan", "聲像"])
     static let eq = make("eq", ["EQ", "等化器"])
@@ -80,6 +90,7 @@ enum AXLabels {
     // MARK: Transport
     static let play = make("play", ["Play", "播放"])
     static let stop = make("stop", ["Stop"])
+    static let timeSignature = make("timeSignature", ["Time Signature"])
     static let inputMonitoring = make("inputMonitoring", ["Input Monitoring"])
     static let cycle = make("cycle", ["Cycle", "循環"])
     static let metronome = make("metronome", ["Metronome", "節拍器卡嗒聲"])

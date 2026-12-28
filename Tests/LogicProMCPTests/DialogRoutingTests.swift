@@ -22,8 +22,8 @@ final class DialogRoutingTests: XCTestCase {
 
         let note = await router.route(operation: "midi.send_note")
         XCTAssertEqual(note.message, "MIDI sent")
-        let record = await router.route(operation: "transport.record")
-        XCTAssertEqual(record.message, "MIDI sent", "the MIDI fallback must stay reachable")
+        let rewind = await router.route(operation: "transport.rewind")
+        XCTAssertEqual(rewind.message, "MIDI sent", "the MIDI fallback must stay reachable")
         let delete = await router.route(operation: "edit.delete")
         XCTAssertFalse(delete.isSuccess, "a keystroke could answer a dialog nobody can see")
         XCTAssertTrue(delete.message.contains("Cannot inspect Logic's windows"), delete.message)
@@ -45,7 +45,7 @@ final class DialogRoutingTests: XCTestCase {
         let router = ChannelRouter(dialogBlocker: { .dialog("Save changes?") })
         let midi = CapturingChannel(id: .coreMIDI)
         await router.register(midi)
-        let result = await router.route(operation: "transport.record")
+        let result = await router.route(operation: "transport.rewind")
         XCTAssertEqual(result.message, "Save changes?")
         let call = await midi.lastCall
         XCTAssertNil(call)

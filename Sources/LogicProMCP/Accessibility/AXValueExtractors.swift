@@ -53,26 +53,31 @@ enum AXValueExtractors {
     /// How deep a track header's controls go.
     static let headerDepth = 4
 
-    static func extractTrackState(from header: AXSnapshot, index: Int) -> TrackState {
+    /// Nil when the row could not be read well enough to say which track it is.
+    static func extractTrackState(from header: AXSnapshot, index: Int) -> TrackState? {
+        guard let name = trackName(in: header), let isStack = stackState(header) else { return nil }
+        let controls = header.descendants
         func isOn(_ label: AXLabel) -> Bool? {
-            let controls = header.descendants
-            if let box = controls.first(where: { $0.role == kAXCheckBoxRole && label.matches($0.description) }) {
-                return toggleState(box.value)
-            }
-            return controls.first { $0.role == kAXButtonRole && label.isContained(in: $0.label) }
-                .flatMap { toggleState($0.value) }
+            let control = controls.first { $0.role == kAXCheckBoxRole && label.matches($0.description) }
+                ?? controls.first { $0.role == kAXButtonRole && label.isContained(in: $0.label) }
+            // -1 means another track's solo silences this one; its own button is off.
+            return (control?.value as? NSNumber) == -1 ? false : control.flatMap { toggleState($0.value) }
         }
+        let sliders = controls.filter { $0.role == kAXSliderRole }
+        let volume = sliders.first { AXLabels.volume.matches($0.description) }
+        // The header's pan knob has no description, and runs 0-127 with 64 in the middle (Logic 13).
+        let pan = sliders.first { AXLabels.pan.isSuffix(of: $0.valueDescription) }
         return TrackState(
             id: index,
-            name: trackName(in: header) ?? "Untitled",
+            name: name,
             type: inferTrackType(from: header),
-            isMuted: isOn(AXLabels.mute) ?? false,
-            isSoloed: isOn(AXLabels.solo) ?? false,
-            isArmed: isOn(AXLabels.recordEnable) ?? isOn(AXLabels.record) ?? false,
+            isMuted: isOn(AXLabels.mute),
+            isSoloed: isOn(AXLabels.solo),
+            isArmed: isOn(AXLabels.recordEnable) ?? isOn(AXLabels.record),
             isSelected: focus(in: header) ?? header.isSelected ?? false,
-            volume: 0.0,
-            pan: 0.0,
-            isStack: header.children.contains { $0.role == kAXDisclosureTriangleRole },
+            volumeDb: volume.flatMap { MixerScale.decibels(from: $0.valueDescription) }.map(MixerScale.formatDecibels),
+            pan: pan.flatMap { number($0.value) }.map { MixerScale.normalizedPan(position: $0 - 64) },
+            isStack: isStack,
             number: trackNumber(fromHeaderDescription: header.description)
         )
     }

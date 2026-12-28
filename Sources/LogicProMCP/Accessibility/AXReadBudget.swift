@@ -54,6 +54,14 @@ final class AXReadBudget: @unchecked Sendable {
         return current.isSpent ? .cannotComplete : current.note(body())
     }
 
+    /// Whether the current limit is used up, so the next call would be skipped, not sent.
+    static var isExhausted: Bool { current?.isSpent == true }
+
+    /// Record a timeout that Logic reported for one attribute inside a larger answer.
+    static func noteTimeout() {
+        _ = current?.note(.cannotComplete)
+    }
+
     private var isSpent: Bool {
         if exhausted != nil { return true }
         if parent?.isSpent == true {

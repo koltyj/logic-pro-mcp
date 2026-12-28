@@ -232,7 +232,7 @@ public enum LogicProTools {
             Open, save and close Logic Pro projects and start or quit Logic: new, open, save, \
             save_as, close, bounce, launch, quit. open and save_as take a path to a .logicx project. \
             close and quit can leave Logic's save prompt open for the person at the Mac to answer. \
-            To read the project name, sample rate and time signature, read logic://project/info.
+            To read the project name, tempo and time signature, read logic://project/info.
             """,
         inputSchema: schema(
             commands: ["new", "open", "save", "save_as", "close", "bounce", "launch", "quit"],

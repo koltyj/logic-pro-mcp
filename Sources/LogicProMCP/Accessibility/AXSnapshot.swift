@@ -8,6 +8,8 @@ struct AXSnapshot {
     var title: String?
     var identifier: String?
     var value: AnyObject?
+    /// The value as Logic words it, such as "-0.1 dB".
+    var valueDescription: String?
     var isSelected: Bool?
     var children: [AXSnapshot] = []
     /// False when Logic did not answer for the role, a label or the children, so something may be missing.
@@ -31,6 +33,7 @@ struct AXSnapshot {
     private static let attributes = [
         kAXRoleAttribute, kAXDescriptionAttribute, kAXTitleAttribute, kAXChildrenAttribute,
         kAXIdentifierAttribute, kAXValueAttribute, kAXSelectedAttribute,
+        kAXValueDescriptionAttribute,
     ]
 
     static func read(_ element: AXUIElement, depth: Int) -> AXSnapshot {
@@ -43,7 +46,12 @@ struct AXSnapshot {
             snapshot.isComplete = false
             return snapshot
         }
-        let readings = values.map(reading)
+        var readings = values.map(reading)
+        // A value of a type Logic never uses here is no answer either.
+        for index in [0, 1, 2] {
+            if case .value(let value) = readings[index], !(value is String) { readings[index] = .failed }
+        }
+        if case .value(let value) = readings[3], !(value is [AXUIElement]) { readings[3] = .failed }
         func value<T>(_ index: Int) -> T? {
             if case .value(let value) = readings[index] { return value as? T }
             return nil
@@ -60,7 +68,8 @@ struct AXSnapshot {
         snapshot.identifier = value(4)
         snapshot.value = value(5)
         snapshot.isSelected = (value(6) as NSNumber?)?.boolValue
-        if depth > 0 {
+        snapshot.valueDescription = value(7)
+        if depth > 0, snapshot.role != kAXPopoverRole {
             let children: [AXUIElement] = value(3) ?? []
             snapshot.children = children.map { read($0, depth: depth - 1) }
         }
@@ -75,6 +84,7 @@ struct AXSnapshot {
         guard AXValueGetType(wrapped) == .axError else { return .value(value) }
         var error = AXError.failure
         AXValueGetValue(wrapped, .axError, &error)
+        if error == .cannotComplete { AXReadBudget.noteTimeout() }
         return error == .noValue || error == .attributeUnsupported ? .absent : .failed
     }
 }

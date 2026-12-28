@@ -35,6 +35,19 @@ final class CommandRoutingTests: XCTestCase {
         }
     }
 
+    /// With Record hidden, the server sent MMC and answered without an error while Logic stayed stopped.
+    func testRecordNeverFallsBackToMMC() async {
+        let router = ChannelRouter()
+        let midi = CapturingChannel(id: .coreMIDI, response: .unverified("MMC sent"))
+        await router.register(CapturingChannel(id: .accessibility, response: .error("Record is hidden")))
+        await router.register(midi)
+        let result = await router.route(operation: "transport.record")
+        XCTAssertFalse(result.isSuccess)
+        XCTAssertEqual(result.message, "Record is hidden")
+        let call = await midi.lastCall
+        XCTAssertNil(call)
+    }
+
     func testPianoRollUsesItsOwnShortcut() {
         XCTAssertEqual(ChannelRouter.channelChain(for: "view.toggle_piano_roll"), [.cgEvent])
     }

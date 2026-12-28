@@ -55,6 +55,12 @@ enum AXLogicProElements {
         return url.standardizedFileURL.resolvingSymlinksInPath()
     }
 
+    /// Logic marks unsaved changes on the window's close button, not on the window (measured on Logic 13).
+    static func hasUnsavedChanges(_ window: AXUIElement) -> Bool? {
+        let close: AXUIElement? = AXHelpers.getAttribute(window, kAXCloseButtonAttribute)
+        return close.flatMap { AXHelpers.getAttribute($0, kAXEditedAttribute) }
+    }
+
     static func isMainWindow(_ window: AXUIElement) -> Bool {
         guard let current = mainWindow() else { return false }
         return CFEqual(current, window)
@@ -62,9 +68,9 @@ enum AXLogicProElements {
 
     // MARK: - Transport
 
-    /// Where transport controls can live. Logic 13's main window has both a "Control Bar"
-    /// group, which holds the view toggles, and an AXToolbar, which holds Play, Stop and
-    /// Record. Logic 12 has only the group.
+    /// Where Control Bar buttons live. In Logic 13 that is an AXToolbar. Its window also has a
+    /// "Control Bar" group whose Mixer and Inspector buttons sit off screen and ignore a press, so
+    /// the toolbar comes first. Logic 12 has only the group.
     static func transportContainers(in window: AXUIElement? = mainWindow()) -> [AXUIElement] {
         guard let window else { return [] }
         let children = AXHelpers.getChildren(window)
@@ -78,7 +84,7 @@ enum AXLogicProElements {
             default: break
             }
         }
-        if let toolbar { containers.append(toolbar) }
+        if let toolbar { containers.insert(toolbar, at: 0) }
         if !containers.isEmpty { return containers }
         let legacy = AXReadBudget.search {
             PaneSearch.first(in: children, limitPerPane: 30, children: AXHelpers.getChildren) { element in
@@ -138,6 +144,13 @@ enum AXLogicProElements {
         return searchTransport(in: window) {
             AXHelpers.getRole($0) == kAXSliderRole && AXLabels.tempo.matches(label(of: $0))
         }
+    }
+
+    /// The Control Bar's time signature, such as "4/4".
+    static func timeSignature(in window: AXUIElement) -> String? {
+        searchTransport(in: window) {
+            AXHelpers.getRole($0) == kAXPopUpButtonRole && AXLabels.timeSignature.matches(AXHelpers.getDescription($0))
+        }.flatMap { AXHelpers.getValue($0) as? String }
     }
 
     /// Logic 13's Stop button. It is described "Stop" only while playing or

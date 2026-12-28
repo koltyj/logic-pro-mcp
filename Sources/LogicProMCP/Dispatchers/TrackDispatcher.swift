@@ -230,8 +230,14 @@ struct TrackDispatcher {
     static func recordColor(_ color: Int, rows: [Int], router: ChannelRouter, cache: StateCache) async {
         guard !rows.isEmpty, case .success(let tracks) = await refreshTracks(router: router, cache: cache) else { return }
         for index in rows where tracks.indices.contains(index) {
-            await cache.recordAssignedColor(color, forTrackNamed: tracks[index].name)
+            await cache.recordAssignedColor(color, forTrackAt: index)
         }
+        await noteProject(router: router, cache: cache)
+    }
+
+    private static func noteProject(router: ChannelRouter, cache: StateCache) async {
+        let project = await router.route(operation: "project.get_identity")
+        if project.isSuccess { await cache.noteProject(project.message) }
     }
 
     /// Re-read the track list from Logic into the cache.
@@ -242,6 +248,8 @@ struct TrackDispatcher {
         guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(result.message.utf8)) else {
             return .failure("Could not read the track list")
         }
+        // Remembered colors belong to one project.
+        if await cache.hasAssignedColors { await noteProject(router: router, cache: cache) }
         return .success(await cache.updateTracks(tracks))
     }
 
@@ -281,11 +289,19 @@ struct TrackDispatcher {
         case .failure(let message): return error(message)
         }
         let contents = SessionOrganizer.stackContents(tracks)
-        guard let stackRow = tracks.firstIndex(where: { $0.number == stackNumber }),
-              let members = contents[stackNumber] else {
+        guard let stackRow = tracks.firstIndex(where: { $0.number == stackNumber }) else {
+            return error("Could not find stack \(stack) again after closing the stacks")
+        }
+        // A closed stack's tracks are the numbers it skips. Nothing follows the last stack, so its
+        // tracks are counted from the list read before it was closed, and again once it is flat.
+        let isLast = stackRow == tracks.count - 1
+        let lastSeen = before.compactMap(\.number).max() ?? stackNumber
+        let members = contents[stackNumber]
+            ?? (isLast && lastSeen > stackNumber ? (stackNumber + 1)...lastSeen : nil)
+        guard isLast || members != nil else {
             return error("Could not count the tracks in stack \(stack)")
         }
-        if let outsider = removeNumbers.first(where: { !members.contains($0) }) {
+        if let outsider = removeNumbers.first(where: { members?.contains($0) != true }) {
             return error("Track number \(outsider) is not in stack \(stack)")
         }
         if let taken = addNumbers.first(where: { number in contents.values.contains { $0.contains(number) } }) {
@@ -296,9 +312,12 @@ struct TrackDispatcher {
         guard kind.message.contains("\"folder\"") else {
             return error("Stack \(stack) is a summing stack. Rebuilding it would delete its channel strip and plugins, so add or remove its tracks in Logic by dragging.")
         }
-        guard let newNumbers = SessionOrganizer.rebuildNumbers(
-            stack: stackNumber, contents: members, adding: addNumbers, removing: removeNumbers
-        ) else {
+        func rebuilt(_ members: ClosedRange<Int>) -> [Int]? {
+            SessionOrganizer.rebuildNumbers(
+                stack: stackNumber, contents: members, adding: addNumbers, removing: removeNumbers
+            )
+        }
+        if let members, rebuilt(members) == nil {
             return error("That would leave stack \(stack) empty. Use flatten_stack to remove the stack.")
         }
         let flattened = await router.route(operation: "track.flatten_stack", params: ["index": String(stackRow)])
@@ -307,6 +326,12 @@ struct TrackDispatcher {
         switch await refreshTracks(router: router, cache: cache) {
         case .success(let fresh): loose = fresh
         case .failure(let message): return error("Flattened stack \(stack) but could not read the tracks again: \(message)")
+        }
+        // Flattening removed the stack's own track, so the last member's number is one lower now.
+        let lastLoose = (loose.compactMap(\.number).max() ?? 0) + 1
+        let finalMembers = isLast && lastLoose > stackNumber ? (stackNumber + 1)...lastLoose : members
+        guard let newNumbers = finalMembers.flatMap(rebuilt) else {
+            return error("Flattened stack \(stack) but could not count its tracks. They are loose, in their original order.")
         }
         let rows = newNumbers.compactMap { number in loose.firstIndex { $0.number == number } }
         guard rows.count == newNumbers.count else {

@@ -40,7 +40,9 @@ enum AXHelpers {
     /// False only when Logic refused it; see `mayHaveActed`.
     @discardableResult
     static func setAttribute(_ element: AXUIElement, _ attribute: String, _ value: CFTypeRef) -> Bool {
-        mayHaveActed(AXReadBudget.call { AXUIElementSetAttributeValue(element, attribute as CFString, value) })
+        // A write skipped because the time limit is used up was never sent.
+        guard !AXReadBudget.isExhausted else { return false }
+        return mayHaveActed(AXReadBudget.call { AXUIElementSetAttributeValue(element, attribute as CFString, value) })
     }
 
     /// Get the children of an AX element.
@@ -157,7 +159,8 @@ enum AXHelpers {
         }
     }
 
-    /// Depth-first search with an arbitrary predicate.
+    /// Depth-first search with an arbitrary predicate. Popovers are not searched: Logic hangs its
+    /// "Customize Control Bar" panel under the bar, with a checkbox named after every button.
     static func findDescendant(
         of element: AXUIElement,
         maxDepth: Int = 10,
@@ -167,6 +170,7 @@ enum AXHelpers {
         return AXReadBudget.search {
             for child in getChildren(element) {
                 if predicate(child) { return child }
+                if maxDepth > 1, getRole(child) == kAXPopoverRole { continue }
                 if let found = findDescendant(of: child, maxDepth: maxDepth - 1, where: predicate) {
                     return found
                 }
@@ -242,6 +246,25 @@ enum AXHelpers {
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return nil }
         } while Date() < deadline && !Task.isCancelled
         return attempt()
+    }
+
+    /// Scroll the nearest scroll area so that `element` is in the middle of it. Logic reports rows
+    /// it has scrolled away at their off-screen position, where a click would hit something else.
+    static func reveal(_ element: AXUIElement) {
+        guard var rect = frame(element) else { return }
+        var ancestor: AXUIElement? = getAttribute(element, kAXParentAttribute)
+        for _ in 0..<8 {
+            guard let area = ancestor else { return }
+            if getRole(area) == kAXScrollAreaRole {
+                // Asking for a rectangle as tall as the area centers the element in it.
+                let spare = (frame(area)?.height ?? rect.height) - rect.height
+                if spare > 0 { rect = rect.insetBy(dx: 0, dy: -spare / 2) }
+                guard let value = AXValueCreate(.cgRect, &rect) else { return }
+                setAttribute(area, "AXMakeScreenRectVisible", value)
+                return
+            }
+            ancestor = getAttribute(area, kAXParentAttribute)
+        }
     }
 
     /// Get the on-screen position of an element (kAXPositionAttribute).

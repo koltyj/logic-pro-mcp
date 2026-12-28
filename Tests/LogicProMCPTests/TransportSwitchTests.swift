@@ -82,7 +82,7 @@ final class TransportRoutingTests: XCTestCase {
     }
 
     func testFallbackIsSafeOnlyBeforeTheTransportPress() async {
-        for command in ["play", "stop", "record"] {
+        for command in ["play", "stop"] {
             let target = command != "stop"
             for accepted in [false, true] {
                 var state: Bool? = !target
@@ -93,7 +93,7 @@ final class TransportRoutingTests: XCTestCase {
                 let ax = TransportSwitch.result(outcome, what: command, target: target)
                 let router = ChannelRouter()
                 await router.register(CapturingChannel(id: .accessibility, response: ax))
-                let next = CapturingChannel(id: command == "record" ? .coreMIDI : .cgEvent, response: .success("toggle sent"))
+                let next = CapturingChannel(id: .cgEvent, response: .success("toggle sent"))
                 await router.register(next)
                 let result = await router.route(operation: "transport.\(command)")
                 let fallback = await next.lastCall
