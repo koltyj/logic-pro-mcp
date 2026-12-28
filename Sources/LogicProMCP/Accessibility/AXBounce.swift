@@ -135,7 +135,7 @@ struct BounceError: Error, Equatable, Sendable {
 /// current value. The popups carry no AX description, and their neighbouring
 /// labels are localized, but these values read the same in every language.
 enum BouncePopupKind: Equatable {
-    case fileType, bitDepth, sampleRate, other
+    case fileType, bitDepth, sampleRate, format, other
 
     static func classify(value: String?) -> BouncePopupKind {
         guard let value = value?.trimmingCharacters(in: .whitespaces), !value.isEmpty else {
@@ -147,6 +147,7 @@ enum BouncePopupKind: Equatable {
             return .fileType
         }
         if value.range(of: "kHz", options: .caseInsensitive) != nil { return .sampleRate }
+        if AXLabels.interleaved.matches(value) || AXLabels.split.matches(value) { return .format }
         if let number = leadingNumber(value), [8.0, 16.0, 20.0, 24.0, 32.0].contains(number) {
             return .bitDepth
         }
@@ -165,6 +166,8 @@ enum BouncePopupKind: Equatable {
             guard let rate = request.sampleRate, let number = leadingNumber(title),
                   title.range(of: "kHz", options: .caseInsensitive) != nil else { return false }
             return abs(number * 1_000 - Double(rate)) < 1
+        case .format:
+            return AXLabels.interleaved.matches(title)
         case .other:
             return false
         }
@@ -306,6 +309,12 @@ enum AXBounce {
         }
 
         try await select(.fileType, on: popup(.fileType), request: request)
+        // Split writes one file per channel under other names, so the staged file would never appear.
+        if let format = await popup(.format) {
+            try await select(.format, on: format, request: request)
+        } else {
+            Log.warn("Cannot read the bounce Format popup in this language; it must be Interleaved", subsystem: "ax")
+        }
         if request.bitDepth != nil { try await select(.bitDepth, on: popup(.bitDepth), request: request) }
         if request.sampleRate != nil { try await select(.sampleRate, on: popup(.sampleRate), request: request) }
     }
@@ -396,11 +405,10 @@ enum AXBounce {
             let expected = FileManager.default.displayName(atPath: directory)
             let plain = (directory as NSString).lastPathComponent
             // displayName is localized for this process, which may differ from
-            // Logic's UI language, so a mismatch is only logged. A wrong folder
-            // still surfaces as a timeout, because the file is looked for in
-            // `directory` only.
+            // Logic's UI language, so a mismatch is only logged. The path itself was
+            // read back above, and only a file in `directory` counts as the result.
             if shown != expected && shown != plain {
-                throw BounceError("Save panel shows \"\(shown)\"; expected \(directory)")
+                Log.warn("Save panel shows \"\(shown)\"; expected \(directory)", subsystem: "ax")
             }
         }
     }
@@ -433,7 +441,11 @@ enum AXBounce {
                 return path
             }
         }
-        throw BounceError("timed out after \(Int(request.timeoutSeconds))s waiting for \(request.outputPath)")
+        let written = ((try? FileManager.default.contentsOfDirectory(atPath: request.directory)) ?? [])
+            .filter { $0.hasPrefix(request.baseName) }.sorted()
+        let found = written.isEmpty ? "" : ". Logic wrote \(written.joined(separator: ", ")); "
+            + "if that is one file per channel, set Format to Interleaved in the Bounce dialog"
+        throw BounceError("timed out after \(Int(request.timeoutSeconds))s waiting for \(request.outputPath)\(found)")
     }
 
     static func projectWindowRestored(_ app: AXUIElement, projectPath: String) -> Bool {

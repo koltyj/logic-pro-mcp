@@ -108,10 +108,19 @@ final class BouncePopupKindTests: XCTestCase {
         XCTAssertEqual(BouncePopupKind.classify(value: "32 位元浮動"), .bitDepth)
         XCTAssertEqual(BouncePopupKind.classify(value: "24-bit"), .bitDepth)
         XCTAssertEqual(BouncePopupKind.classify(value: "16 位元"), .bitDepth)
-        XCTAssertEqual(BouncePopupKind.classify(value: "交錯"), .other)
+        XCTAssertEqual(BouncePopupKind.classify(value: "交錯"), .format)
+        XCTAssertEqual(BouncePopupKind.classify(value: "Interleaved"), .format)
+        XCTAssertEqual(BouncePopupKind.classify(value: "Split"), .format)
         XCTAssertEqual(BouncePopupKind.classify(value: "無"), .other)
         XCTAssertEqual(BouncePopupKind.classify(value: "Off"), .other)
         XCTAssertEqual(BouncePopupKind.classify(value: nil), .other)
+    }
+
+    /// With Split, Logic writes one file per channel and the requested file never appears.
+    func testASplitFormatIsNotAcceptedAsTheRequestedFormat() throws {
+        let request = try BounceRequest.parse(["directory": "/tmp", "filename": "x"]).get()
+        XCTAssertFalse(BouncePopupKind.title("Split", matches: .format, request: request))
+        XCTAssertTrue(BouncePopupKind.title("Interleaved", matches: .format, request: request))
     }
 
     func testMenuTitleMatching() throws {

@@ -178,7 +178,7 @@ Check permission status:
 LogicProMCP --check-permissions
 ```
 
-Request the permissions (shows the macOS consent dialogs):
+Ask macOS to show its consent dialogs for the app you run this from:
 
 ```bash
 LogicProMCP --request-permissions
@@ -193,9 +193,10 @@ launching Logic Pro first if needed.
 Two caveats:
 
 - TCC attributes the request to the **responsible process**, not to this binary.
-  Running it in Terminal grants Terminal. If an MCP client spawns the server,
-  request the permissions from that client (`logic_system("permissions")`) or the
-  grant will not apply.
+  Running it in Terminal grants Terminal, not an MCP client that starts the server
+  itself. If the client has its own terminal, run the command there. Otherwise add the
+  client app under Accessibility yourself. `logic_system("permissions")` reports what the
+  client has been granted; it never asks for anything.
 - Rebuilding changes the binary's cdhash, which invalidates grants keyed to it.
 
 If a request was previously denied, macOS will not ask again until it is reset:
@@ -226,11 +227,11 @@ For full command reference: `logic_system("help", {category: "all"})`
 
 | Channel | Latency | Used For |
 |---------|---------|----------|
-| **CoreMIDI** | <1ms | Transport (MMC), note/CC/sysex sending |
+| **CoreMIDI** | <1ms | Note/CC/sysex sending, MMC commands |
 | **Accessibility** | ~15ms | State reading, UI button clicks, slider values |
 | **CGEvent** | <2ms | Keyboard shortcuts with Logic Pro frontmost |
 | **AppleScript** | ~200ms | App lifecycle only (launch, quit, open file) |
-| **OSC** | <1ms | Mixer control (requires Logic Pro OSC setup) |
+| **OSC** | <1ms | No command uses it: Logic cannot confirm an OSC write |
 
 ### State Cache
 
@@ -259,7 +260,8 @@ Logic Pro does not expose a programmatic API. This server works within macOS pla
 - AX element labels are localized; built-in spellings cover English and Traditional Chinese (see [Localization](#localization))
 - Plugin names come from the channel strip as displayed, so long names are truncated (e.g. `RX 10 Repa`), and inserts are only readable while the strip's insert area is visible
 - Plugin parameter control is limited to what's visible in the UI
-- OSC channel requires manual Logic Pro Control Surface setup
+- Setting volume or pan needs the Mixer open in the main window (press X) and a track name no other track shares, so a write cannot land on the wrong strip
+- Undo and redo use the Edit menu in English and Cmd+Z / Shift+Cmd+Z in other languages
 - Track color is write-only from Logic's side; see the notes under "What's supported"
 
 This is the ceiling for Logic Pro automation given Apple's constraints.
@@ -284,8 +286,10 @@ logic_project("bounce", {
 
 It writes exactly one PCM file (other destinations such as MP3 are switched off),
 bounces the range Logic would use (the cycle range when Cycle is on), and drives
-the dialog by role, identifier and value rather than by localized text. Without
-parameters, `bounce` just opens the dialog as before.
+the dialog by role, identifier and value rather than by localized text. It sets Format
+to Interleaved where it knows the label (English and Traditional Chinese). In other
+languages, set Format to Interleaved in the Bounce dialog once, because Split writes one
+file per channel. Without parameters, `bounce` just opens the dialog as before.
 
 ### Localization
 

@@ -26,7 +26,7 @@ guard AXIsProcessTrusted() else {
     exit(2)
 }
 
-let bundleIDs = ["com.apple.logic10", "com.apple.mainstage3"]
+let bundleIDs = ["com.apple.logic10", "com.apple.mobilelogic", "com.apple.mainstage3"]
 guard let app = NSWorkspace.shared.runningApplications.first(where: {
     bundleIDs.contains($0.bundleIdentifier ?? "")
 }) else {

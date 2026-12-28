@@ -2,8 +2,32 @@
 
 ## Unreleased
 
+### Added
+
+- `logic_mixer` list_plugins and bypass_plugin read a strip's inserts and switch one on or off.
+- `logic_project` bounce with a `directory` and `filename` runs the whole bounce and returns the finished file's path and size.
+- `logic_mixer` set_volume and set_master_volume take `db`, Logic's own readout, as well as `value`.
+- `logic_tracks` input_monitoring and create_external_midi, `logic_navigate` get_markers, `logic_transport` toggle_count_in, and `logic_system` dialog_state and dialog_respond.
+- Logic in Traditional Chinese works. For other languages, point `LOGIC_PRO_MCP_AX_LABELS` at a file of label spellings.
+- `--request-permissions` asks macOS to show its consent dialogs. `--dump-transport` prints the Control Bar for bug reports.
+
+### Changed
+
+- Tempo, volume, pan, play, stop and record report success only after reading the result back from Logic. Changing tempo or a fader stops if you switch projects partway. Volume and pan need the Mixer open and a track name no other track shares. (#56)
+- Tempo, volume and pan no longer fall back to OSC, and play, stop and pause no longer use MMC. Logic ignores both unless it is set up for them, so the server could report a change that never happened. If the Control Bar is hidden, play and stop use Logic's own keys.
+- `logic_project` new, open, save and close, and track create, duplicate and delete, check the result in Logic before reporting success.
+- `logic_navigate` create_marker no longer takes a name. Logic supplies it.
+- While Logic shows a dialog, commands stop and quote it instead of acting behind it.
+
 ### Fixed
 
+- Reading tracks no longer pins Logic's CPU or hangs while the Browser is open, and one stalled Accessibility call gives up after 2 seconds. (#55)
+- `logic://transport/state` reads play, record, tempo and position from Logic 13's Control Bar.
+- Creating, duplicating and deleting tracks brings Logic to the front first, because Logic disables those menu commands in the background.
+- Undo and redo work when Logic runs in a language other than English.
+- A bounce sets Format to Interleaved. With Split, Logic wrote one file per channel and the bounce timed out. A folder whose name Logic shows in another language no longer cancels the bounce.
+- create_marker waits for the Marker List to show the new marker before it reports a failure.
+- MIDI commands keep working when Logic's windows cannot be read, for example without Accessibility permission.
 - `logic_tracks` mute, solo and arm set the state you ask for. They used to toggle it, so "unmute track 3" could mute it. If the current state can't be read, they return an error instead of guessing. (#39)
 - `install.sh` piped through `curl | bash` always takes the checksummed release download. It used to fall back to the parent of the current folder and could build and `sudo install` whatever Swift package was there. (#40)
 
