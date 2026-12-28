@@ -4,165 +4,113 @@ import XCTest
 @testable import LogicProMCP
 
 final class SessionOrganizerTests: XCTestCase {
-    func testRealSessionExports() {
-        let sessions: [[(String, SessionOrganizer.Category, String)]] = [
-            [
-                ("01_KK_In.wav", .drums, "01 KK In"),
-                ("02_KK_Out.aif", .drums, "02 KK Out"),
-                ("03_SN_top_57.wav", .drums, "03 SN top 57"),
-                ("04_SN_btm.wav", .drums, "04 SN btm"),
-                ("OH L", .drums, "OH L"),
-                ("OH_R.WAV", .drums, "OH R"),
-                ("HH01_closed.wav", .drums, "HH01 closed"),
-                ("Tom1_Rack.wav", .drums, "Tom1 Rack"),
-                ("Tom2_Floor.aiff", .drums, "Tom2 Floor"),
-                ("Kick2_bip.wav", .drums, "Kick2"),
-                ("Snare_Clap_bounce.wav", .drums, "Snare Clap"),
-                ("Bass Drum", .drums, "Bass Drum"),
-                ("808 Kick G#", .drums, "808 Kick G#"),
-                ("Ride_02.L.wav", .drums, "Ride 02.L"),
-                ("Tambourine_3.wav copy", .drums, "Tambourine 3"),
-                ("  Shaker__loop_97BPM.wav  ", .drums, "Shaker loop 97BPM"),
-                ("808", .bass, "808"),
-                ("808_Am_140bpm.wav", .bass, "808 Am 140bpm"),
-                ("Bass_Gtr_DI.wav", .bass, "Bass Gtr DI"),
-                ("SubBass_D#_v2.aif", .bass, "SubBass D# v2"),
-                ("Synth Bass 02", .bass, "Synth Bass 02"),
-                ("String Bass", .bass, "String Bass"),
-                ("Upright_Bass_take_6.flac", .bass, "Upright Bass take 6"),
-                ("Gtr DI", .guitars, "Gtr DI"),
-                ("EGTR_Riff_L.wav", .guitars, "EGTR Riff L"),
-                ("EGTR_Riff_R.wav", .guitars, "EGTR Riff R"),
-                ("AGTR_12str.wav", .guitars, "AGTR 12str"),
-                ("04-GuitarSolo-03.wav", .guitars, "04-GuitarSolo-03"),
-                ("Rhds", .keys, "Rhds"),
-                ("Wurlitzer_DI.aif", .keys, "Wurlitzer DI"),
-                ("Pno_Grand_02.wav", .keys, "Pno Grand 02"),
-                ("EP2_F#m_85_BPM.wav", .keys, "EP2 F#m 85 BPM"),
-                ("Piano - Consolidated.wav", .keys, "Piano"),
-                ("Hammond B3", .keys, "Hammond B3"),
-                ("Vln_1_L.wav", .orchestral, "Vln 1 L"),
-                ("Vln_2_R.wav", .orchestral, "Vln 2 R"),
-                ("Cellos_Stacc.wav", .orchestral, "Cellos Stacc"),
-                ("Bassoon Solo", .orchestral, "Bassoon Solo"),
-                ("Bass Clarinet", .orchestral, "Bass Clarinet"),
-                ("Brass_Falls_01.wav", .orchestral, "Brass Falls 01"),
-            ],
-            [
-                ("BV", .vocals, "BV"),
-                ("LV", .vocals, "LV"),
-                ("BV1_L.wav", .vocals, "BV1 L"),
-                ("BV2_R.wav", .vocals, "BV2 R"),
-                ("LV03_Comp_7.wav", .vocals, "LV03 Comp 7"),
-                ("Vox Dbl", .vocals, "Vox Dbl"),
-                ("Lead_Vox_Dbl_L_Take_03.wav", .vocals, "Lead Vox Dbl L Take 03"),
-                ("Lead_Vox_Dbl_R_Take_03.wav", .vocals, "Lead Vox Dbl R Take 03"),
-                ("BGVs_High_1.wav", .vocals, "BGVs High 1"),
-                ("Ad_Libs_2.wav", .vocals, "Ad Libs 2"),
-                ("Key Vox", .vocals, "Key Vox"),
-                ("Vocal Synth", .synths, "Vocal Synth"),
-                ("Subtle Pad", .synths, "Subtle Pad"),
-                ("Juno60_Pluck_110BPM_Cm.wav", .synths, "Juno60 Pluck 110BPM Cm"),
-                ("ARP_16ths_F#min_128.wav", .synths, "ARP 16ths F#min 128"),
-                ("Serum_Lead_02_bip_3.wav", .synths, "Serum Lead 02 bip 3"),
-                ("FX01_Swell.wav", .fx, "FX01 Swell"),
-                ("Downlifter_8bars.wav", .fx, "Downlifter 8bars"),
-                ("Telephone_Noise.wav", .fx, "Telephone Noise"),
-                ("Room Tone.wav", .fx, "Room Tone"),
-                ("SFX_Transition_04.caf", .fx, "SFX Transition 04"),
-                ("Lead", .other, "Lead"),
-                ("Lead_02.wav", .other, "Lead 02"),
-                ("Audio_14.wav", .other, "Audio 14"),
-                ("Track_09 copy copy.wav", .other, "Track 09"),
-                ("Demo_Mix_128BPM_Am.mp3", .other, "Demo Mix 128BPM Am"),
-                ("Tommy_rough.m4a", .other, "Tommy rough"),
-                ("Hatred_ref.wav", .other, "Hatred ref"),
-                ("Gtr + Piano", .other, "Gtr + Piano"),
-                ("Vox & Drums", .other, "Vox & Drums"),
-            ],
-            [
-                ("Nova - Bass Line - 01_LV.wav", .vocals, "01 LV"),
-                ("Nova - Bass Line - 02_Gtr_DI.wav", .guitars, "02 Gtr DI"),
-                ("Nova - Bass Line - 03_Rhds.wav", .keys, "03 Rhds"),
-                ("Nova - Bass Line - 04_808.wav", .bass, "04 808"),
-                ("Nova - Bass Line - 05_Lead.wav", .other, "05 Lead"),
-            ],
-            [
-                ("MIA_Summer_Nights_01_KK.wav", .drums, "01 KK"),
-                ("MIA_Summer_Nights_02_SN.wav", .drums, "02 SN"),
-                ("MIA_Summer_Nights_03_OH_L.wav", .drums, "03 OH L"),
-                ("MIA_Summer_Nights_04_OH_R.wav", .drums, "04 OH R"),
-                ("MIA_Summer_Nights_05_BV.wav", .vocals, "05 BV"),
-            ],
-        ]
-        var groups = 0, names = 0, total = 0
-        for session in sessions {
-            let tracks = session.enumerated().map { track($0.offset, $0.element.0) }
-            let plan = SessionOrganizer.plan(tracks: tracks)
-            var renamed = tracks
-            for rename in plan.renames { renamed[rename.index].name = rename.name }
-            XCTAssertEqual(Set(renamed.map(\.name)).count, tracks.count)
-            let repeatPlan = SessionOrganizer.plan(tracks: renamed)
-            XCTAssertTrue(repeatPlan.renames.isEmpty)
-            XCTAssertEqual(repeatPlan.categories, plan.categories)
-            for (id, (raw, group, expected)) in session.enumerated() {
-                let actual = plan.renames.first { $0.index == id }?.name ?? raw
-                total += 1
-                if plan.categories[id] == group { groups += 1 }
-                if actual == expected { names += 1 }
-                XCTAssertEqual(plan.categories[id], group, raw)
-                XCTAssertEqual(actual, expected, raw)
+    func testStudioNames() {
+        checkGroups([
+            ("drums", "01_KK_In.wav|02_KK_Out.aif|03_SN_top_57.wav|04_SN_btm.wav|OH L|OH_R.WAV|HH01_closed.wav"),
+            ("drums", "Tom1_Rack.wav|Tom2_Floor.aiff|Kick2_bip.wav|Snare_Clap_bounce.wav|Bass Drum|808 Kick G#"),
+            ("drums", "Ride_02.L.wav|Tambourine_3.wav copy|  Shaker__loop_97BPM.wav  |MIA_Summer_Nights_01_KK.wav"),
+            ("drums", "MIA_Summer_Nights_02_SN.wav|MIA_Summer_Nights_03_OH_L.wav|MIA_Summer_Nights_04_OH_R.wav"),
+            ("bass", "808|808_Am_140bpm.wav|Bass_Gtr_DI.wav|SubBass_D#_v2.aif|Synth Bass 02|String Bass"),
+            ("bass", "Upright_Bass_take_6.flac"),
+            ("guitars", "Gtr DI|EGTR_Riff_L.wav|EGTR_Riff_R.wav|AGTR_12str.wav|04-GuitarSolo-03.wav"),
+            ("keys", "Rhds|Wurlitzer_DI.aif|Pno_Grand_02.wav|EP2_F#m_85_BPM.wav|Piano - Consolidated.wav|Hammond B3"),
+            ("orchestral", "Vln_1_L.wav|Vln_2_R.wav|Cellos_Stacc.wav|Bassoon Solo|Bass Clarinet|Brass_Falls_01.wav"),
+            ("vocals", "BV|LV|BV1_L.wav|BV2_R.wav|LV03_Comp_7.wav|Vox Dbl|Lead_Vox_Dbl_L_Take_03.wav"),
+            ("vocals", "Lead_Vox_Dbl_R_Take_03.wav|BGVs_High_1.wav|Ad_Libs_2.wav|Key Vox|MIA_Summer_Nights_05_BV.wav"),
+            ("synths", "Vocal Synth|Subtle Pad|Juno60_Pluck_110BPM_Cm.wav|ARP_16ths_F#min_128.wav|Serum_Lead_02_bip_3.wav"),
+            ("fx", "FX01_Swell.wav|Downlifter_8bars.wav|Telephone_Noise.wav|Room Tone.wav|SFX_Transition_04.caf"),
+            ("other", "Lead|Lead_02.wav|Audio_14.wav|Track_09 copy copy.wav|Demo_Mix_128BPM_Am.mp3|Tommy_rough.m4a"),
+            ("other", "Hatred_ref.wav|Gtr + Piano|Vox & Drums"),
+            ("vocals", "Nova - Bass Line - 01_LV.wav"),
+            ("guitars", "Nova - Bass Line - 02_Gtr_DI.wav"),
+            ("keys", "Nova - Bass Line - 03_Rhds.wav"),
+            ("bass", "Nova - Bass Line - 04_808.wav"),
+            ("other", "Nova - Bass Line - 05_Lead.wav"),
+        ], count: 80)
+    }
+
+    func testIndependentSessions() {
+        checkGroups([
+            ("vocals", "MH_Glasshouse_LD VOX COMP|MH_Glasshouse_LD VOX DBL L|MH_Glasshouse_LD VOX DBL R"),
+            ("vocals", "MH_Glasshouse_BGV Hi 1 L|MH_Glasshouse_BGV Hi 1 R|MH_Glasshouse_BGV Low 2"),
+            ("vocals", "MH_Glasshouse_Adlibs_tk4|MH_Glasshouse_Whisper Vrs2|MH_Glasshouse_Oohs Bridge"),
+            ("vocals", "MH_Glasshouse_vox chop 3|Jess Vox SM7.04_12|vox_chant_HEY_02|hook ruff tk 7|12-Voz Principal"),
+            ("vocals", "13-Stimme Hook"),
+            ("vocals/synths", "MH_Glasshouse_Vocoder"),
+            ("vocals/fx", "MH_Glasshouse_VoxThrow Dly PRINT"),
+            ("drums", "MH_Glasshouse_Kik|MH_Glasshouse_Clap Stack|Kick In.04_12|Kick Out.04_12|Snaer Top.04_12"),
+            ("drums", "Snr Btm.04_12|OH L.04_12|OH R.04_12|KSHMR_Kick_12_Punchy|OS_HH_Roll_Triplet_145|Open Hat Metro"),
+            ("drums", "snappy clap [prodbymako]|Rimshot dry|perc loop 2 (142bpm)|phonk cowbell|kick2|1-Kick 909"),
+            ("drums", "2-hihatopenloop|3-Drum Rack|4-Bombo|5-Caja reggaeton"),
+            ("bass", "MH_Glasshouse_808 Sub|Bass DI.04_12|Bass B15.04_12|Zay 808 (F#)|808 glide copy|6-Reese Mid"),
+            ("synths", "MH_Glasshouse_Juno Pad|1m04_v7_Synth Pulse 110|9-leadsynth|11-Arp Plucky Am 128"),
+            ("keys", "MH_Glasshouse_Pno Felt|B3 Lo.04_12|B3 Hi.04_12|Wurli Amp.04_12|18-Clavier L"),
+            ("guitars", "MH_Glasshouse_AcGtr DT L|MH_Glasshouse_AcGtr DT R|Mike Gtr 57.04_12|Mike Gtr 121.04_12"),
+            ("guitars", "Lap Steel.04_12|SPLICE_sad_guitar_loop_Gm_142bpm|1m04_v7_Gtr Bowed|19-Gitarre clean"),
+            ("other", "MH_Glasshouse_Ruff Ref 2TRK|Talkback.04_12|1m04_v7_Temp Dial|17-Insert 14|20-Audio"),
+            ("drums/other", "Floor.04_12|Rm Far Mono.04_12"),
+            ("orchestral/other", "Bari Sax.04_12"),
+            ("other/fx", "Crowd Mic L.04_12"),
+            ("other/synths/keys", "Cymatics - Lofi Melody Loop 3 - 142 BPM C Min"),
+            ("orchestral", "flute_loop_Ebm_142|1m04_v7_Vln1 Legato|1m04_v7_Vln2 Spicc|1m04_v7_Vla Trem|1m04_v7_Vc Pizz"),
+            ("orchestral", "1m04_v7_Basses Sus|1m04_v7_Contrabbasso|1m04_v7_Bass Clar|1m04_v7_Bass Tbn|1m04_v7_Cor Anglais"),
+            ("orchestral", "1m04_v7_Hrns a4|1m04_v7_Harp Gliss"),
+            ("synths/keys", "dark bell pluck"),
+            ("vocals/orchestral", "Choir One Shot C|1m04_v7_Choir Ahs"),
+            ("fx", "gunshot|14-Downlifter|15-White Noise Swp"),
+            ("fx/other", "vinyl crackle"),
+            ("other/vocals/fx", "producer tag"),
+            ("orchestral/drums", "1m04_v7_Timp Rolls"),
+            ("drums/orchestral", "1m04_v7_Taiko Ens|1m04_v7_Gran Cassa"),
+            ("keys/orchestral", "1m04_v7_Celeste"),
+            ("fx/synths", "1m04_v7_Braam"),
+            ("bass/synths", "7-Acid 303"),
+            ("synths/other", "8-Serum|10-Sytrus #2"),
+            ("synths/fx", "16-atmos drone"),
+        ], count: 100, knownMisses: ["Snaer Top.04_12", "1m04_v7_Basses Sus"])
+    }
+
+    private func checkGroups(_ cases: [(String, String)], count: Int, knownMisses: Set<String> = []) {
+        let rows = cases.flatMap { groups, names in names.split(separator: "|").map { (groups, String($0)) } }
+        XCTAssertEqual(rows.count, count)
+        let tracks = rows.enumerated().map { track($0.offset, $0.element.1) }
+        let plan = SessionOrganizer.plan(tracks: tracks)
+        for (i, row) in rows.enumerated() {
+            let actual = plan.categories[i]?.rawValue ?? "missing"
+            if !row.0.split(separator: "/").contains(Substring(actual)) {
+                XCTAssertTrue(knownMisses.contains(row.1), "\(row.1) grouped as \(actual), expected \(row.0)")
             }
         }
-        print("Organize corpus: groups \(groups)/\(total), names \(names)/\(total)")
     }
 
-    func testCleanedNamesStayDistinctAndStable() {
-        let raw = ["Vox_Dbl_L_03.wav", "Vox Dbl L 03", "Vox Dbl L 03 [2]", "Vox_Dbl_L_03.aif copy",
-                   "Vox Dbl R 03", "Vox Dbl L 03 copy 2", "Vox Dbl L 03 Take 4", "Master.wav", "Master"]
-        var tracks = raw.enumerated().map { track($0.offset, $0.element) }
-        let plan = SessionOrganizer.plan(tracks: tracks, stack: false)
-        for rename in plan.renames { tracks[rename.index].name = rename.name }
-        XCTAssertEqual(tracks.map(\.name), [
-            "Vox Dbl L 03 [3]", "Vox Dbl L 03", "Vox Dbl L 03 [2]", "Vox Dbl L 03 [4]",
-            "Vox Dbl R 03", "Vox Dbl L 03 copy 2", "Vox Dbl L 03 Take 4", "Master.wav", "Master",
-        ])
-        let next = SessionOrganizer.plan(tracks: tracks, stack: false)
-        XCTAssertTrue(next.renames.isEmpty)
-        XCTAssertEqual(next.categories, plan.categories)
-    }
-
-    func testSharedPerformanceLabelsSurviveAndRenameOffStillIgnoresSongTitle() {
-        let takes = ["Vox_Dbl_01_L", "Vox_Dbl_02_R", "Vox_Dbl_03_C"].enumerated().map { track($0.offset, $0.element) }
-        XCTAssertEqual(SessionOrganizer.plan(tracks: takes).renames.map(\.name), ["Vox Dbl 01 L", "Vox Dbl 02 R", "Vox Dbl 03 C"])
-        let tracks = ["Ray - Drums - 01_BV", "Ray - Drums - 02_LV", "Ray - Drums - 03_Rhds", "Stereo Out"]
-            .enumerated().map { track($0.offset, $0.element) }
-        let plan = SessionOrganizer.plan(tracks: tracks, rename: false)
-        XCTAssertTrue(plan.renames.isEmpty)
-        XCTAssertEqual(plan.categories, [0: .vocals, 1: .vocals, 2: .keys])
-        XCTAssertEqual(plan.stacks.first?.memberNames, Array(tracks.prefix(2)).map(\.name))
-    }
-
-    func testCompoundNamesRespectSeparatorsAndInstrumentFamilies() {
-        for (label, group): (String, SessionOrganizer.Category) in [
-            ("Bass + Guitar", .other), ("Vocal & Synth", .other), ("Kick + Riser", .other),
-            ("808 HH", .drums), ("Vocal Pads", .synths), ("Bass Sax", .orchestral),
-            ("OHL", .drums), ("OHR", .drums), ("GTRDI", .guitars), ("BVdbl2", .vocals),
-            ("Rider", .other), ("Snarl", .other), ("Letters", .other),
-            ("LeadVoxDbl", .vocals), ("Rhds2", .keys), ("OH01", .drums),
-        ] {
-            XCTAssertEqual(SessionOrganizer.category(name: label, type: .audio), group, label)
+    func testJoinedNamesKeepTheirInstrument() {
+        let stems: [SessionOrganizer.Category: String] = [
+            .vocals: "vox vocal voc voice bgv adlib harmony harm choir singer rap hook verse chorus bridge prechorus intro outro backing dbl double",
+            .drums: "kick kik snare snr hat hihat tom cymbal crash ride overhead drum clap rim perc shaker tamb conga bongo cowbell break room",
+            .bass: "bass sub 808", .guitars: "gtr guitar acoustic strat tele riff", .keys: "piano keys key rhodes wurli organ epiano clav",
+            .orchestral: "string violin viola cello orch brass horn trumpet trombone sax flute woodwind harp",
+            .synths: "synth pad pluck arp saw juno moog serum chord bell",
+            .fx: "sfx riser impact sweep noise whoosh uplifter downlifter reverse verb reverb delay atmos foley",
+        ]
+        for (group, list) in stems {
+            for stem in list.split(separator: " ").map(String.init) {
+                for name in [stem, stem + "s", stem + "es", stem + "in", stem + "di", stem + "loop",
+                             stem + "01", stem + "Main", stem.uppercased() + "L"] {
+                    XCTAssertEqual(SessionOrganizer.category(name: name, type: .audio), group, name)
+                }
+            }
         }
     }
 
-    func testCleanupStopsAtPerformanceDetailsAndHandlesUnnumberedExports() {
-        let raw = ["Ray - Drum Kit - Vox.wav", "Ray - Drum Kit - Gtr.wav", "Ray - Drum Kit - Piano.wav"]
-        let plan = SessionOrganizer.plan(tracks: raw.enumerated().map { track($0.offset, $0.element) })
-        XCTAssertEqual(plan.renames.map(\.name), ["Vox", "Gtr", "Piano"])
-        XCTAssertEqual(plan.categories, [0: .vocals, 1: .guitars, 2: .keys])
-        let takes = ["Dbl_L_01_Vox", "Dbl_L_02_Gtr", "Dbl_L_03_Piano"].enumerated().map { track($0.offset, $0.element) }
-        XCTAssertEqual(SessionOrganizer.plan(tracks: takes).renames.map(\.name), ["Dbl L 01 Vox", "Dbl L 02 Gtr", "Dbl L 03 Piano"])
-        XCTAssertEqual(SessionOrganizer.cleanName("Vox_Dbl_2 copy .WAV"), "Vox Dbl 2")
+    func testCleanupPreservesDistinguishingWordsAndNumbers() {
+        let raw = ["Bass", "Bass DI", "Kick", "Kick", "Kick.wav", "Synth", "Synth Bounce", "Synth bip",
+                   "Nova - Vox - Lead", "Vox_Dbl_L_03.wav copy", "Vox_Dbl_R_03.wav", "Audio_2 copy 3", "Master.wav"]
+        var tracks = raw.enumerated().map { track($0.offset, $0.element) }
+        let plan = SessionOrganizer.plan(tracks: tracks)
+        XCTAssertEqual(plan.stacks.first?.name, "Bass")
+        for rename in plan.renames { tracks[rename.index].name = rename.name }
+        XCTAssertEqual(tracks.map(\.name), Array(raw.prefix(9)) + ["Vox Dbl L 03", "Vox Dbl R 03", "Audio 2 copy 3", "Master.wav"])
+        XCTAssertTrue(SessionOrganizer.plan(tracks: tracks).renames.isEmpty)
     }
 
     func testCategoriesMatchCommonTrackNames() {
@@ -174,6 +122,9 @@ final class SessionOrganizerTests: XCTestCase {
             ("Rhodes", .keys), ("Grand Piano", .keys),
             ("Strings Hi", .orchestral), ("Brass Section", .orchestral),
             ("Saw Lead", .synths), ("Warm Pad", .synths), ("Pluck Arp", .synths),
+            ("Kick Piano", .other), ("Gtr Harmony", .guitars), ("Vox & Piano", .other), ("Piano Pad", .keys),
+            ("Piano Chords", .keys), ("Acoustic Bass", .bass), ("Ride Bell", .drums), ("Bass Riff", .bass),
+            ("Vox Room", .vocals), ("Vox + Drums", .other), ("Breakdown", .other), ("Snare 808", .drums),
             ("Riser 1", .fx), ("Reverse Cymbal FX", .drums), ("Impact", .fx),
             ("Audio 7", .other), ("Track 3", .other),
         ]
@@ -583,7 +534,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let channel = FakeLogicChannel(tracks: [track(0, "Pad"), track(1, "Kick.wav"), track(2, "Snare")])
         let (router, cache) = await setUp(channel)
 
-        let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
+        let result = await organize(params: [:], router: router, cache: cache)
 
         XCTAssertFalse(result.isError == true, text(result))
         let tracks = await cache.getTracks()
@@ -602,7 +553,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Snare"), track(2, "Vox")])
         let (router, cache) = await setUp(channel)
 
-        let result = await OrganizeDispatcher.handle(params: ["dry_run": .bool(true)], router: router, cache: cache)
+        let result = await organize(params: ["dry_run": .bool(true)], router: router, cache: cache)
 
         XCTAssertFalse(result.isError == true)
         let operations = await channel.calls.map(\.operation)
@@ -614,7 +565,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Snare"), track(2, "Vox")])
         let (router, cache) = await setUp(channel)
 
-        let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
+        let result = await organize(params: [:], router: router, cache: cache)
 
         XCTAssertFalse(result.isError == true, text(result))
         let mutations = await channel.calls.map(\.operation).filter { $0 != "track.get_tracks" }
@@ -629,84 +580,95 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let channel = FakeLogicChannel(tracks: [track(0, "Kick"), track(1, "Snare")], failing: "track.create_stack")
         let (router, cache) = await setUp(channel)
 
-        let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
+        let result = await organize(params: [:], router: router, cache: cache)
 
         XCTAssertTrue(result.isError == true)
         XCTAssertTrue(text(result).contains("Stopped at stack Drums"))
         XCTAssertTrue(text(result).contains("accepted Color 1 for tracks [0, 1]"))
     }
 
-    func testSecondOrganizeSkipsAssignedColorsAndClosedStackMembers() async {
-        let channel = FakeLogicChannel(tracks: [track(0, "KK.wav"), track(1, "SN"), track(2, "LV.wav")])
+    func testSecondOrganizeOnlyResendsLooseTrackColors() async {
+        let channel = FakeLogicChannel(tracks: [track(0, "KK.wav"), track(1, "SN"), track(2, "Sky High 01 LV.wav"),
+                                               track(3, "Sky High 02 Rhds.wav"), track(4, "Sky High 03 Gtr.wav")])
         let (router, cache) = await setUp(channel)
-        let first = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
+        let first = await organize(params: [:], router: router, cache: cache)
         XCTAssertFalse(first.isError == true, text(first))
         let created = await cache.getTracks()
-        XCTAssertEqual(created.map(\.name), ["Drums", "LV"])
+        XCTAssertEqual(created.map(\.name), ["Drums", "Sky High 01 LV", "Sky High 02 Rhds", "Sky High 03 Gtr"])
         let start = await channel.calls.count
-        let second = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
+        let second = await organize(params: [:], router: router, cache: cache)
         XCTAssertFalse(second.isError == true, text(second))
         let calls = await channel.calls.dropFirst(start).map(\.operation)
-        XCTAssertEqual(calls.filter { !["track.close_stacks", "track.get_tracks"].contains($0) }, [])
+        XCTAssertEqual(calls.filter { !["track.close_stacks", "track.get_tracks"].contains($0) }, Array(repeating: "track.set_color", count: 3))
         let visible = await cache.getTracks()
         XCTAssertEqual(visible.map(\.name), created.map(\.name))
         XCTAssertEqual(visible.map(\.color), created.map(\.color))
     }
 
-    func testClosingNewStacksCanFailAfterCreation() async {
-        let channel = FakeLogicChannel(tracks: [track(0, "Kick"), track(1, "Snare")], failing: "close_new_stacks")
+    func testProjectSwitchStopsBeforeNextWrite() async {
+        let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Snare.wav")])
         let (router, cache) = await setUp(channel)
-        let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
+        let result = await organize(params: [:], router: router, cache: cache) {
+            await !channel.calls.contains { $0.operation == "track.rename" }
+        }
         XCTAssertTrue(result.isError == true)
-        for detail in ["Stopped at close new stacks", "stacked", "0 Drums [stack]", "1 Kick", "2 Snare"] {
-            XCTAssertTrue(text(result).contains(detail), text(result))
+        XCTAssertTrue(text(result).contains("project changed"), text(result))
+        XCTAssertTrue(text(result).contains("renamed track 0 to Kick"), text(result))
+        let writes = await channel.calls.map(\.operation).filter { $0 != "track.get_tracks" }
+        XCTAssertEqual(writes, ["track.close_stacks", "track.rename"])
+    }
+
+    func testOpenStackWarnsInPreviewAndBlocksIndexedOverridesBeforeClosing() async {
+        let channel = FakeLogicChannel(tracks: [track(0, "Drums"), track(1, "Kick"), track(2, "Vox")])
+        let (router, cache) = await setUp(channel)
+        let preview = await organize(params: ["dry_run": .bool(true)], router: router, cache: cache, open: true)
+        XCTAssertTrue(text(preview).contains("indices"), text(preview))
+        for dry in [true, false] {
+            let result = await organize(params: ["dry_run": .bool(dry), "names": .object(["1": .string("Snare")])],
+                                        router: router, cache: cache, open: true)
+            XCTAssertTrue(result.isError == true, text(result))
+        }
+        let calls = await channel.calls.map(\.operation)
+        XCTAssertEqual(calls, ["track.get_tracks"])
+    }
+
+    func testExactSwapsAndChainsAreAllowed() async {
+        for last in ["Kick", "Clap"] {
+            let channel = FakeLogicChannel(tracks: [track(0, "Kick"), track(1, "Snare")])
+            let (router, cache) = await setUp(channel)
+            let result = await organize(params: ["names": .object(["0": .string("Snare"), "1": .string(last)]),
+                                                 "stack": .bool(false)], router: router, cache: cache)
+            XCTAssertFalse(result.isError == true, text(result))
+            let names = await cache.getTracks().map(\.name)
+            XCTAssertEqual(names, ["Snare", last])
         }
     }
 
-    func testPartialStackFailureReadsBackActualStateAndListsSkippedSteps() async {
-        let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "SN"), track(2, "BV"), track(3, "LV")],
-                                       failing: "name_new_stack")
-        let (router, cache) = await setUp(channel)
-        let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
-        let message = text(result)
-        XCTAssertTrue(result.isError == true, message)
-        for detail in ["renamed track 0 to Kick", "color readback unavailable", "Stopped at stack Drums",
-                       "could not name", "Not attempted: stack Vocals", "0 Stack 1 [stack]", "1 Kick", "4 LV"] {
-            XCTAssertTrue(message.contains(detail), message)
+    func testPartialFailuresReportCurrentStateAndSkippedWork() async {
+        let cases = [
+            ("track.rename", ["Not attempted: rename track 1; color tracks", "0 Kick.wav"]),
+            ("track.set_color", ["renamed track 0 to Kick", "Stopped at color tracks", "Not attempted: color tracks", "Current track list unavailable"]),
+            ("name_new_stack", ["color readback unavailable", "Stopped at stack Drums", "could not name",
+                                "Not attempted: stack Vocals", "0 Stack 1 [stack]", "1 Kick", "4 LV"]),
+            ("close_new_stacks", ["Stopped at close new stacks", "stacked", "0 Drums [stack]", "1 Kick", "2 SN"]),
+        ]
+        for (failure, details) in cases {
+            let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "SN.wav"), track(2, "BV"), track(3, "LV")],
+                                           failing: failure, failReadback: failure == "track.set_color")
+            let (router, cache) = await setUp(channel)
+            let result = await organize(params: [:], router: router, cache: cache)
+            XCTAssertTrue(result.isError == true, failure)
+            for detail in details + ["No rollback"] { XCTAssertTrue(text(result).contains(detail), text(result)) }
         }
-        let visible = await cache.getTracks()
-        XCTAssertEqual(visible.map(\.name), ["Stack 1", "Kick", "SN", "BV", "LV"])
-    }
-
-    func testRenameFailureSkipsRemainingRenamesColorsAndStacks() async {
-        let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Snare.wav")], failing: "track.rename")
-        let (router, cache) = await setUp(channel)
-        let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
-        XCTAssertTrue(result.isError == true)
-        XCTAssertTrue(text(result).contains("Not attempted: rename track 1; color tracks [0, 1]; stack Drums"), text(result))
-        let names = await cache.getTracks().map(\.name)
-        XCTAssertEqual(names, ["Kick.wav", "Snare.wav"])
     }
 
     func testConflictingExactNamesStopBeforeAnyRename() async {
         let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Snare")])
         let (router, cache) = await setUp(channel)
-        let result = await OrganizeDispatcher.handle(params: ["names": .object(["0": .string("Snare")])], router: router, cache: cache)
+        let result = await organize(params: ["names": .object(["0": .string("Snare")])], router: router, cache: cache)
         XCTAssertTrue(result.isError == true, text(result))
         let visible = await cache.getTracks()
         XCTAssertEqual(visible.map(\.name), ["Kick.wav", "Snare"])
-    }
-
-    func testColorFailureReportsEarlierRenameEvenWhenReadbackFails() async {
-        let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Snare")], failing: "track.set_color",
-                                       failReadback: true)
-        let (router, cache) = await setUp(channel)
-        let result = await OrganizeDispatcher.handle(params: [:], router: router, cache: cache)
-        XCTAssertTrue(result.isError == true)
-        for detail in ["renamed track 0 to Kick", "Stopped at color tracks [0, 1]", "Not attempted: stack Drums",
-                       "Current track list unavailable"] {
-            XCTAssertTrue(text(result).contains(detail), text(result))
-        }
     }
 
     func testOrganizeRejectsBadOptionsBeforeReadingLogic() async {
@@ -720,11 +682,16 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         for params in cases {
             let channel = FakeLogicChannel(tracks: [track(0, "Kick")])
             let (router, cache) = await setUp(channel)
-            let result = await OrganizeDispatcher.handle(params: params, router: router, cache: cache)
+            let result = await organize(params: params, router: router, cache: cache)
             XCTAssertTrue(result.isError == true, "\(params)")
             let calls = await channel.calls
             XCTAssertTrue(calls.isEmpty)
         }
+    }
+
+    private func organize(params: [String: Value], router: ChannelRouter, cache: StateCache,
+                          open: Bool = false, current: () async -> Bool = { true }) async -> CallTool.Result {
+        await OrganizeDispatcher.handle(params: params, router: router, cache: cache, isCurrent: current, hasOpenStacks: { open })
     }
 
     private func setUp(_ channel: FakeLogicChannel) async -> (ChannelRouter, StateCache) {

@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import MCP
 
@@ -68,10 +69,28 @@ struct OrganizeDispatcher {
         CallTool.Result(content: [.text(text: message, annotations: nil, _meta: nil)], isError: true)
     }
 
+    private static func projectCheck() -> () async -> Bool {
+        guard let window = AXLogicProElements.mainWindow() else { return { false } }
+        let document: String? = AXHelpers.getAttribute(window, kAXDocumentAttribute)
+        let title = AXHelpers.getTitle(window)
+        return {
+            guard AXLogicProElements.isMainWindow(window) else { return false }
+            if let document { return AXHelpers.getAttribute(window, kAXDocumentAttribute) == document }
+            return title != nil && AXHelpers.getTitle(window) == title
+        }
+    }
+
     static func handle(
         params: [String: Value],
         router: ChannelRouter,
-        cache: StateCache
+        cache: StateCache,
+        isCurrent: () async -> Bool = projectCheck(),
+        hasOpenStacks: () -> Bool = {
+            let headers = AXLogicProElements.allTrackHeaders()
+            return headers.isEmpty || headers.compactMap(AXValueExtractors.stackArrow).contains {
+                (AXHelpers.getValue($0) as? NSNumber)?.intValue != 0
+            }
+        }
     ) async -> CallTool.Result {
         let options: Options
         switch parse(params) {
@@ -79,13 +98,20 @@ struct OrganizeDispatcher {
         case .failure(let message): return error(message)
         }
         func beforePlan(_ reason: String) -> CallTool.Result {
-            let state = options.dryRun ? "Nothing changed." : "Stack closure completed. No rename, color or stack creation attempted."
+            let state = options.dryRun ? "Nothing changed." : "No rename, color or stack creation attempted. Any stacks closed remain closed."
             return error("\(reason)\n\(state)")
         }
 
+        let indexed = !options.names.isEmpty || !options.categories.isEmpty
+        let open = (options.dryRun || indexed) && hasOpenStacks()
+        let warning = "Closing open stacks hides their members and changes track indices. Close the stacks and preview again before using names or categories."
+        if open && indexed { return error(warning) }
+        let changed = "The project changed or its window is unavailable. Stopped to protect the other project."
+        guard await isCurrent() else { return error(changed) }
+
         // A closed stack hides its tracks, so with every stack closed the visible
         // tracks are exactly the ones not yet in a stack.
-        if !options.dryRun {
+        if !options.dryRun && !indexed {
             let closed = await router.route(operation: "track.close_stacks")
             guard closed.isSuccess else {
                 return error("""
@@ -102,17 +128,15 @@ struct OrganizeDispatcher {
         guard !tracks.isEmpty else {
             return beforePlan("The project has no tracks to organize")
         }
+        guard await isCurrent() else { return beforePlan(changed) }
+        if indexed && hasOpenStacks() { return error(warning) }
         if let bad = options.names.keys.first(where: { !tracks.indices.contains($0) })
             ?? options.categories.keys.first(where: { !tracks.indices.contains($0) }) {
             return beforePlan("Track \(bad) does not exist (\(tracks.count) tracks)")
         }
-        var requested = Set<String>()
+        var taken = Set(tracks.filter { options.names[$0.id] == nil || SessionOrganizer.isOutput($0) }.map { $0.name.lowercased() })
         for (index, name) in options.names where !SessionOrganizer.isOutput(tracks[index]) {
-            guard requested.insert(name.lowercased()).inserted,
-                  !tracks.contains(where: {
-                      $0.id != index && $0.name.lowercased() == name.lowercased()
-                          && (options.names[$0.id] == nil || SessionOrganizer.isOutput($0))
-                  }) else {
+            guard taken.insert(name.lowercased()).inserted else {
                 return beforePlan("The name '\(name)' is already in use. Choose distinct track names.")
             }
         }
@@ -126,18 +150,21 @@ struct OrganizeDispatcher {
             color: options.color,
             stack: options.stack
         )
-        if let long = plan.renames.first(where: { $0.name.count > 255 }) {
-            return beforePlan("A distinct name for track \(long.index) exceeds 255 characters. Supply a shorter name.")
-        }
         var report = Report(tracks: tracks, plan: plan, dryRun: options.dryRun)
-        guard !options.dryRun else { return report.result() }
+        if options.dryRun { return report.result(warning: open ? warning : nil) }
+
+        func projectChanged() -> CallTool.Result {
+            report.stopped(error(changed), current: .failure("Original project unavailable"), attempted: false)
+        }
 
         func stopped(_ failure: CallTool.Result) async -> CallTool.Result {
+            guard await isCurrent() else { return report.stopped(failure, current: .failure(changed)) }
             let current = await TrackDispatcher.refreshTracks(router: router, cache: cache)
             return report.stopped(failure, current: current)
         }
 
         for rename in plan.renames {
+            guard await isCurrent() else { return projectChanged() }
             let result = await TrackDispatcher.handle(
                 command: "rename",
                 params: ["index": .int(rename.index), "name": .string(rename.name)],
@@ -148,6 +175,7 @@ struct OrganizeDispatcher {
         }
 
         for group in plan.colors {
+            guard await isCurrent() else { return projectChanged() }
             let result = await TrackDispatcher.handle(
                 command: "set_color",
                 params: ["indices": .array(group.indices.map(Value.int)), "color": .int(group.color)],
@@ -158,6 +186,7 @@ struct OrganizeDispatcher {
         }
 
         for step in plan.stacks {
+            guard await isCurrent() else { return projectChanged() }
             let current: [TrackState]
             switch await TrackDispatcher.refreshTracks(router: router, cache: cache) {
             case .success(let fresh): current = fresh
@@ -168,6 +197,7 @@ struct OrganizeDispatcher {
                 let message = "Could not find exactly the tracks \(step.memberNames) outside other stacks, so nothing was selected. Rename duplicates and run logic_organize again."
                 return await stopped(error(message))
             }
+            guard await isCurrent() else { return projectChanged() }
             let created = await TrackDispatcher.handle(
                 command: "create_stack",
                 params: [
@@ -180,19 +210,19 @@ struct OrganizeDispatcher {
             guard created.isError != true else { return await stopped(created) }
             report.done.append("stacked \(step.memberNames) as \(step.name)")
             // A new stack takes its first track's color, which is already the group color.
-            if options.color, let stackIndex = createdStackIndex(created),
+            if options.color, let stackIndex = createdStackIndex(created), await isCurrent(),
                case .success(let rows) = await TrackDispatcher.refreshTracks(router: router, cache: cache),
                rows.indices.contains(stackIndex), rows[stackIndex].isStack, rows[stackIndex].name == step.name {
                 await cache.recordAssignedColor(step.color, forTrackNamed: step.name)
             }
         }
         if !plan.stacks.isEmpty {
+            guard await isCurrent() else { return projectChanged() }
             let closed = await router.route(operation: "track.close_stacks")
-            guard closed.isSuccess else {
-                return await stopped(error(closed.message))
-            }
+            guard closed.isSuccess else { return await stopped(error(closed.message)) }
             report.done.append("closed new stacks")
         }
+        guard await isCurrent() else { return projectChanged() }
         if case .failure(let reason) = await TrackDispatcher.refreshTracks(router: router, cache: cache) {
             return report.stopped(error(reason), current: .failure(reason))
         }
@@ -229,36 +259,32 @@ struct OrganizeDispatcher {
             for step in plan.stacks {
                 lines.append("  stack \(step.name): \(step.memberNames.joined(separator: ", "))")
             }
-            if plan.stacks.isEmpty {
-                lines.append("  no new stacks")
-            } else {
-                lines.append(dryRun ? "  close new stacks" : "  closed new stacks")
-            }
-            if !plan.colors.isEmpty {
-                lines.append("Logic does not report colors back. The server remembers accepted requests by track name.")
-            }
+            if plan.stacks.isEmpty { lines.append("  no new stacks") }
+            else { lines.append(dryRun ? "  close new stacks" : "  closed new stacks") }
+            lines.append("Logic does not report colors back. The server remembers accepted requests by track name.")
             return lines.joined(separator: "\n")
         }
 
-        func result() -> CallTool.Result {
-            CallTool.Result(content: [.text(text: summary(), annotations: nil, _meta: nil)], isError: false)
+        func result(warning: String? = nil) -> CallTool.Result {
+            let text = (warning.map { $0 + "\n" } ?? "") + summary()
+            return CallTool.Result(content: [.text(text: text, annotations: nil, _meta: nil)], isError: false)
         }
 
-        func stopped(_ failure: CallTool.Result, current: Validation<[TrackState]>) -> CallTool.Result {
+        func stopped(_ failure: CallTool.Result, current: Validation<[TrackState]>, attempted: Bool = true) -> CallTool.Result {
             var steps = plan.renames.map { "rename track \($0.index)" }
                 + plan.colors.map { "color tracks \($0.indices)" }
                 + plan.stacks.map { "stack \($0.name)" }
             if !plan.stacks.isEmpty { steps.append("close new stacks") }
             let remaining = steps.dropFirst(done.count)
             let step = remaining.first ?? "final track read"
-            let skipped = remaining.dropFirst()
+            let skipped = remaining.dropFirst(attempted ? 1 : 0)
             let reason = failure.content.compactMap { content -> String? in
                 if case .text(let text, _, _) = content { return text }
                 return nil
             }.joined(separator: " ")
             var lines = [
                 "Stopped at \(step): \(reason)",
-                "Already done: \((["close open stacks"] + done).joined(separator: "; "))",
+                "Already done: \((["confirmed stacks closed"] + done).joined(separator: "; "))",
                 "Not attempted: \(skipped.isEmpty ? "none" : skipped.joined(separator: "; "))",
                 "No rollback. Check the session before retrying.",
             ]

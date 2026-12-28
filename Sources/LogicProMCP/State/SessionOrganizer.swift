@@ -39,138 +39,98 @@ enum SessionOrganizer {
         var keywords: [String] {
             switch self {
             case .vocals:
-                ["vox", "vocal", "voc", "voice", "bgv", "bv", "lv", "adlib", "harmony", "harmonies", "harm", "choir", "singer", "rap"]
+                ["vox", "vocal", "voc", "voice", "bgv", "bv", "lv", "voz", "whisper", "ooh", "adlib", "harmony", "harm", "choir", "singer", "rap"]
             case .drums:
-                ["kick", "kik", "kk", "snare", "snr", "sn", "hat", "hihat", "hh", "tom", "cymbal", "crash", "ride",
-                 "overhead", "oh", "drum", "clap", "rim", "rimshot", "perc", "percussion", "shaker", "tamb", "tambourine",
-                 "conga", "bongo", "cowbell", "break", "breakbeat", "room"]
+                ["kick", "kik", "kk", "sn", "snare", "snr", "hat", "hihat", "hh", "tom", "cymbal", "crash", "ride", "overhead",
+                 "oh", "drum", "clap", "rim", "perc", "shaker", "tamb", "conga", "bongo", "cowbell", "break", "room",
+                 "taiko", "bombo", "caja", "cassa"]
             case .bass:
-                ["bass", "sub", "subbass", "808", "bs"]
+                ["bass", "sub", "808", "bs", "reese"]
             case .guitars:
-                ["gtr", "agtr", "egtr", "guitar", "acoustic", "strat", "tele", "telecaster", "riff"]
+                ["gtr", "agtr", "egtr", "acgtr", "guitar", "gitar", "acoustic", "strat", "tele", "riff"]
             case .keys:
-                ["piano", "pno", "keys", "keyboard", "rhodes", "rhds", "wurli", "wurlitzer", "hammond", "organ", "epiano", "ep", "clav", "clavinet"]
+                ["piano", "pno", "rhds", "hammond", "b3", "celest", "wurlitzer", "keys", "key", "rhodes", "wurli", "organ", "epiano", "ep", "clav"]
             case .orchestral:
-                ["string", "violin", "vln", "viola", "cello", "orch", "orchestra", "orchestral", "brass", "horn",
-                 "trumpet", "trombone", "sax", "saxophone", "flute", "woodwind", "harp", "bassoon", "clarinet"]
+                ["string", "violin", "viola", "cello", "orch", "brass", "horn", "trumpet", "trombone", "sax",
+                 "flute", "woodwind", "harp", "vln", "vla", "vc", "tbn", "hrn", "clarinet", "timp", "tuba", "contrab"]
             case .synths:
-                ["synth", "synthesizer", "pad", "pluck", "arp", "arpeggio", "saw", "juno", "moog", "serum", "chord", "bell"]
+                ["synth", "pad", "leads", "303", "pluck", "arp", "saw", "juno", "moog", "serum", "chord", "bell"]
             case .fx:
                 ["fx", "sfx", "riser", "impact", "sweep", "noise", "whoosh", "uplifter", "downlifter", "reverse",
-                 "verb", "reverb", "delay", "atmos", "atmosphere", "foley"]
+                 "verb", "reverb", "delay", "atmos", "foley", "braam", "gunshot", "crackle"]
             case .other:
                 []
             }
         }
     }
 
-    private static let instruments = Dictionary(uniqueKeysWithValues: Category.allCases.flatMap { category in
-        category.keywords.map { ($0, category) }
-    })
-
-    private static let sections: Set<String> = ["hook", "verse", "chorus", "bridge", "prechorus", "intro", "outro", "backing"]
-
-    private static func instrumentWord(_ word: String) -> String {
-        if instruments[word] != nil { return word }
-        if word.hasSuffix("s") {
-            for singular in [String(word.dropLast()), word.hasSuffix("es") ? String(word.dropLast(2)) : ""]
-            where instruments[singular] != nil || sections.contains(singular) || singular == "lib" {
-                return singular
-            }
-        }
-        for suffix in ["l", "r", "di", "dbl"] where word.hasSuffix(suffix) {
-            let stem = String(word.dropLast(suffix.count))
-            if ["oh", "hh", "sn", "kk", "gtr", "agtr", "egtr", "bv", "lv", "bgv", "vox", "bs"].contains(stem) {
-                return stem
-            }
-        }
-        return word
-    }
+    /// Song-section names ("Hook 1", "Verse 2") usually label vocal takes, but
+    /// only count when no instrument word matched, so "Verse Pad" stays a synth.
+    static let sectionWords = ["hook", "verse", "chorus", "bridge", "prechorus", "intro", "outro", "backing", "dbl", "double"]
 
     static func category(name: String, type: TrackType) -> Category {
-        let words = name.replacing(/([a-z])([A-Z])/) { "\($0.1) \($0.2)" }
-            .lowercased().matches(of: /\p{L}+|\d+|[+&\/]/).map { instrumentWord(String($0.output)) }
-        var groups = Set<Category>()
-        var section = false
-        var index = 0
-        while index < words.count {
-            let word = words[index]
-            let next = index + 1 < words.count ? words[index + 1] : ""
-            index += 1
-            switch (word, next) {
-            case ("acoustic", _) where instruments[next] != nil && instruments[next] != .guitars:
-                continue
-            case ("bass", "drum"),
-                 ("808", _) where instruments[next] == .drums,
-                 (_, "808") where instruments[word] == .drums:
-                groups.insert(.drums)
-            case ("bass", "gtr"), ("bass", "guitar"), ("bass", "synth"), ("synth", "bass"), ("string", "bass"):
-                groups.insert(.bass)
-            case ("bass", _) where instruments[next] == .orchestral:
-                groups.insert(.orchestral)
-            case ("vocal", _) where instruments[next] == .synths:
-                groups.insert(.synths)
-            case ("ad", "lib"):
-                groups.insert(.vocals)
-            case ("room", "tone"):
-                groups.insert(.fx)
-            default:
-                if let group = instruments[word] {
-                    groups.insert(group)
-                } else if sections.contains(word) {
-                    section = true
+        let fields = name.components(separatedBy: " - ")
+        let last = fields.last ?? name
+        let label = fields.count >= 3 && last.prefixMatch(of: /\d+[ _-]+\p{L}{2}/) != nil ? last : name
+        let words = label.lowercased().split { !$0.isLetter && !$0.isNumber }.map { raw -> String in
+            let word = raw.hasPrefix("808") || raw == "303" ? raw : raw.drop(while: \.isNumber)
+            if word.hasPrefix("lead"), word.count > 4, word != "leads" { return String(word.dropFirst(4)) }
+            return String(word)
+        }.filter { !["tommy", "hatred", "breakdown", "breakup", "subtle", "telephone", "roommate", "rider"].contains($0) }
+        func matches(_ keywords: [String]) -> Bool {
+            words.contains { word in
+                keywords.contains { key in
+                    guard word.hasPrefix(key) else { return false }
+                    if key.count >= 3 { return true }
+                    let suffix = word.dropFirst(key.count)
+                    return suffix.allSatisfy(\.isNumber) || ["l", "r", "s", "dbl"].contains(suffix)
                 }
-                continue
             }
-            index += 1
         }
-        if groups.count > 1 && !words.contains(where: { ["+", "&", "/", "and"].contains($0) }) {
-            groups.remove(.fx)
+        let groups = Category.allCases.filter { matches($0.keywords) }
+        if groups.count > 1 && (name.contains(where: { "+&/".contains($0) }) || words.contains("and")) { return .other }
+        let phrases = words + zip(words, words.dropFirst()).map(+)
+        func phrase(_ prefixes: String...) -> Bool {
+            phrases.contains { word in prefixes.contains { word.hasPrefix($0) } }
         }
-        if groups.count > 1 { return .other }
+        if phrase("roomtone") { return .fx }
+        if phrase("vocalpad", "vocalsynth") { return .synths }
+        if phrase("bassoon", "bassclar", "basstbn", "basstrombone", "basssax", "bassflute", "coranglais") { return .orchestral }
+        if phrase("bassdrum", "808kick", "808snare") { return .drums }
+        if phrase("synthbass", "stringbass") || groups == [.bass, .guitars] { return .bass }
+        if phrase("grandpiano", "electricpiano") { return .keys }
+        if phrase("adlib") { return .vocals }
+        if phrase("lapsteel", "pedalsteel") { return .guitars }
+        if groups.count > 1 {
+            let modifiers = ["acoustic", "riff", "room", "break", "key", "harm", "harmony", "sub", "808"]
+            let instruments = groups.filter { group in
+                group != .synths && group != .fx && matches(group.keywords.filter { !modifiers.contains($0) })
+            }
+            if instruments.count > 1 { return .other }
+            if let instrument = instruments.first { return instrument }
+        }
         if let group = groups.first { return group }
-        if type == .drummer { return .drums }
-        return section ? .vocals : .other
+        if matches(sectionWords) { return .vocals }
+        return type == .drummer ? .drums : .other
     }
 
+    /// The output and master tracks belong to no instrument group.
     static func isOutput(_ track: TrackState) -> Bool {
-        track.type == .master || isOutputName(track.name)
-    }
-
-    private static func isOutputName(_ raw: String) -> Bool {
-        let name = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if track.type == .master { return true }
+        let name = track.name.trimmingCharacters(in: .whitespaces).lowercased()
         return name == "stereo out" || name == "master" || name.hasPrefix("output ")
     }
 
+    /// Strip bounce/export clutter from a track name: audio extensions,
+    /// underscores, Logic's " copy" suffix and doubled spaces.
     static func cleanName(_ name: String) -> String {
-        let spaced = name.split { $0.isWhitespace || $0 == "_" }.joined(separator: " ")
-        let cleaned = spaced.replacing(/(?i)(?: ?\.(?:wav|aiff?|mp3|caf|flac|m4a)| (?:- )?(?:copy|bounce|bip|consolidated))+$/, with: "")
-        return cleaned.isEmpty ? name : cleaned
-    }
-
-    private static func exportPrefix(_ names: [String]) -> String {
-        guard names.count >= 3, let first = names.first else { return "" }
-        let shared = names.dropFirst().reduce(first) { $0.commonPrefix(with: $1) }
-        guard let space = shared.lastIndex(of: " ") else { return "" }
-        let prefix = String(shared[...space])
-        let parts = prefix.split(separator: " ")
-        let delimited = parts.last == "-" && parts.filter { $0 == "-" }.count == 2
-        let performance = ["take", "tk", "dbl", "double", "l", "r", "left", "right", "comp"]
-        guard parts.count >= 2, !prefix.contains(where: \.isNumber),
-              !prefix.lowercased().split(whereSeparator: { !$0.isLetter }).contains(where: { performance.contains(String($0)) }),
-              delimited || category(name: prefix, type: .audio) == .other else { return "" }
-        var numbers = Set<Int>()
-        var groups = Set<Category>()
-        for name in names {
-            let rest = name.dropFirst(prefix.count)
-            guard !rest.isEmpty else { return "" }
-            if !delimited {
-                guard let match = rest.prefixMatch(of: /(\d{1,3})[ .-]+.+/), let number = Int(match.1),
-                      numbers.insert(number).inserted else { return "" }
-            }
-            groups.insert(category(name: String(rest), type: .audio))
+        var result = name.split { $0.isWhitespace || $0 == "_" }.joined(separator: " ")[...]
+        let suffixes = [".wav", ".aif", ".aiff", ".mp3", ".caf", ".flac", ".m4a", " copy"]
+        while let suffix = suffixes.first(where: { result.suffix($0.count).lowercased() == $0 }) {
+            result.removeLast(suffix.count)
+            while result.last == " " { result.removeLast() }
         }
-        return groups.subtracting([.other]).count >= (delimited ? 1 : 2) ? prefix : ""
+        return String(result)
     }
 
     struct Rename: Equatable, Sendable {
@@ -208,39 +168,27 @@ enum SessionOrganizer {
         color: Bool = true,
         stack: Bool = true
     ) -> Plan {
-        let loose = tracks.filter { !$0.isStack && !isOutput($0) }
-        let cleaned = Dictionary(uniqueKeysWithValues: loose.map { ($0.id, cleanName($0.name)) })
-        let prefix = exportPrefix(Array(cleaned.values))
-        var reserved = Set(tracks.map { $0.name.lowercased() } + nameOverrides.values.map { $0.lowercased() })
-        var claimed = Set(tracks.filter { $0.isStack || isOutput($0) }.map { $0.name.lowercased() })
-        func unique(_ name: String) -> String {
-            var candidate = name
-            var number = 2
-            while !reserved.insert(candidate.lowercased()).inserted {
-                candidate = "\(name) [\(number)]"
-                number += 1
-            }
-            return candidate
-        }
-
         var finalNames: [Int: String] = [:]
         var renames: [Rename] = []
         var categories: [Int: Category] = [:]
+        var taken = Set((tracks.map(\.name) + nameOverrides.values).map { $0.lowercased() })
         for track in tracks where !isOutput(track) {
-            let label = cleaned[track.id].map { String($0.dropFirst(prefix.count)) } ?? track.name
-            let proposed = rename && !track.isStack && !isOutputName(label) ? label : track.name
             var newName = track.name
             if let exact = nameOverrides[track.id] {
                 newName = exact
-            } else if proposed != track.name || (rename && !track.isStack && claimed.contains(proposed.lowercased())) {
-                newName = unique(proposed)
+            } else if rename && !track.isStack {
+                let cleaned = cleanName(track.name)
+                var candidate = track
+                candidate.name = cleaned
+                if !cleaned.isEmpty, !isOutput(candidate), taken.insert(cleaned.lowercased()).inserted {
+                    newName = cleaned
+                }
             }
-            claimed.insert(newName.lowercased())
             finalNames[track.id] = newName
             if newName != track.name {
                 renames.append(Rename(index: track.id, name: newName))
             }
-            categories[track.id] = categoryOverrides[track.id] ?? category(name: nameOverrides[track.id] ?? label, type: track.type)
+            categories[track.id] = categoryOverrides[track.id] ?? category(name: newName, type: track.type)
         }
 
         func colorFor(_ category: Category) -> Int {
@@ -250,7 +198,7 @@ enum SessionOrganizer {
         var colors: [ColorGroup] = []
         if color {
             for category in Category.allCases {
-                let indices = loose.filter { categories[$0.id] == category && $0.color != colorFor(category) }.map(\.id)
+                let indices = tracks.filter { !$0.isStack && categories[$0.id] == category }.map(\.id)
                 if !indices.isEmpty {
                     colors.append(ColorGroup(color: colorFor(category), indices: indices))
                 }
@@ -270,7 +218,7 @@ enum SessionOrganizer {
             for (category, members) in groups {
                 stacks.append(StackStep(
                     category: category,
-                    name: unique(category.stackName),
+                    name: category.stackName,
                     color: colorFor(category),
                     memberNames: members.map { finalNames[$0] ?? "" }
                 ))
