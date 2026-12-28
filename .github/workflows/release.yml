@@ -41,8 +41,9 @@ jobs:
   build:
     needs: linux
     runs-on: macos-15
+    environment: release
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Build universal binary
         # Building both architectures in one call fails on swift-collections'
@@ -62,12 +63,46 @@ jobs:
 
       - name: Sign the joined binary
         # The linker signs only the arm64 slice, so sign after lipo to cover both.
+        env:
+          P12_BASE64: ${{ secrets.DEVELOPER_ID_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
         run: |
           set -euo pipefail
-          codesign --force --sign - --identifier io.github.koltyj.logic-pro-mcp LogicProMCP
-          codesign --verify --strict --all-architectures --verbose=2 LogicProMCP
+          : "${P12_BASE64:?the DEVELOPER_ID_P12_BASE64 secret is missing}"
+          : "${P12_PASSWORD:?the DEVELOPER_ID_P12_PASSWORD secret is missing}"
 
-      - uses: actions/download-artifact@v8
+          work="$(mktemp -d "$RUNNER_TEMP/signing.XXXXXX")"
+          keychain="$work/signing.keychain-db"
+          trap 'security delete-keychain "$keychain" || true; rm -rf "$work"' EXIT
+
+          keychain_password="$(openssl rand -hex 32)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          printf '%s' "$P12_BASE64" | base64 --decode > "$work/certificate.p12"
+          security import "$work/certificate.p12" -f pkcs12 -P "$P12_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$keychain_password" "$keychain" > /dev/null
+
+          # Apple's two Developer ID intermediates. The first expires on 2027-02-01; renewed certificates use G2.
+          while read -r sha name; do
+            curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$work/$name" "https://www.apple.com/certificateauthority/$name"
+            echo "$sha  $work/$name" | shasum -a 256 -c -
+            # Importing one that came with the .p12 would fail as a duplicate.
+            security find-certificate -a -Z "$keychain" | grep -i "$sha" > /dev/null \
+              || security import "$work/$name" -k "$keychain"
+          done <<'INTERMEDIATES'
+          7afc9d01a62f03a2de9637936d4afe68090d2de18d03f29c88cfb0b1ba63587f DeveloperIDCA.cer
+          f16cd3c54c7f83cea4bf1a3e6a0819c8aaa8e4a1528fd144715f350643d2df3a DeveloperIDG2CA.cer
+          INTERMEDIATES
+
+          # codesign finds an identity only in a keychain on the search list.
+          security list-keychains -d user | xargs security list-keychains -d user -s "$keychain"
+          codesign --force --timestamp --options runtime \
+            --entitlements Scripts/LogicProMCP.entitlements \
+            --identifier io.github.koltyj.logic-pro-mcp \
+            --keychain "$keychain" --sign "Developer ID Application: kolton jacobs (692AK23FDT)" LogicProMCP
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: linux
           path: linux-dist
@@ -95,22 +130,49 @@ jobs:
           shasum -a 256 LogicProMCP-macOS-universal.tar.gz > SHA256SUMS.txt
           shasum -a 256 LogicProMCP >> SHA256SUMS.txt
           shasum -a 256 logic-pro-mcp.mcpb logic-pro-mcp-listing-linux-* >> SHA256SUMS.txt
-          sha="$(shasum -a 256 logic-pro-mcp.mcpb | cut -d' ' -f1)"
-          jq --arg sha "$sha" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/logic-pro-mcp.mcpb" \
-            '.packages[0].fileSha256 = $sha | .packages[0].identifier = $url' server.json > server.release.json
 
-      - name: Verify the packaged signatures
+      - name: Verify the signature and the packaged copies
         run: |
           set -euo pipefail
+          # Signed by this team with a Developer ID Application certificate that Apple issued.
+          requirement='identifier "io.github.koltyj.logic-pro-mcp" and anchor apple generic
+            and certificate 1[field.1.2.840.113635.100.6.2.6] exists
+            and certificate leaf[field.1.2.840.113635.100.6.1.13] exists
+            and certificate leaf[subject.OU] = "692AK23FDT"
+            and entitlement["com.apple.security.automation.apple-events"] exists'
+          for arch in arm64 x86_64; do
+            codesign --verify --strict --verbose=2 -a "$arch" -R "=$requirement" LogicProMCP
+            details="$(codesign --display --verbose=2 -a "$arch" LogicProMCP 2>&1)"
+            grep -E '^CodeDirectory .*flags=[^ ]*[(,]runtime[,)]' <<< "$details" || { echo "$arch has no hardened runtime"; exit 1; }
+            grep '^Timestamp=' <<< "$details" || { echo "$arch has no secure timestamp"; exit 1; }
+          done
+
           mkdir -p verify/tarball verify/mcpb
           tar xzf LogicProMCP-macOS-universal.tar.gz -C verify/tarball
           unzip -q logic-pro-mcp.mcpb -d verify/mcpb
-          for binary in LogicProMCP verify/tarball/LogicProMCP verify/mcpb/server/LogicProMCP; do
-            codesign --verify --strict --all-architectures --verbose=2 "$binary"
-          done
+          cmp LogicProMCP verify/tarball/LogicProMCP
+          cmp LogicProMCP verify/mcpb/server/LogicProMCP
+
+      - name: Look for an earlier release of this tag
+        # Packing again gives the .mcpb a new checksum, and the registry can't change the one it holds.
+        # So a rerun leaves published files alone. A draft is an unfinished upload and is safe to replace.
+        id: earlier
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          published="$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" --jq '.[]
+            | select(.tag_name == env.GITHUB_REF_NAME and (.draft | not) and any(.assets[]; .name == "logic-pro-mcp.mcpb"))
+            | .html_url')"
+          if [[ -n "$published" ]]; then
+            echo "Keeping the files already published at $published"
+            gh release download "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --pattern logic-pro-mcp.mcpb --clobber
+          fi
+          echo "published=$published" >> "$GITHUB_OUTPUT"
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        if: steps.earlier.outputs.published == ''
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           generate_release_notes: true
           files: |
@@ -124,7 +186,10 @@ jobs:
       - name: Publish to the MCP registry
         run: |
           set -euo pipefail
+          sha="$(shasum -a 256 logic-pro-mcp.mcpb | cut -d' ' -f1)"
+          jq --arg sha "$sha" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/logic-pro-mcp.mcpb" \
+            '.packages[0].fileSha256 = $sha | .packages[0].identifier = $url' server.json > server.release.json
+          mv server.release.json server.json
           brew install mcp-publisher
           mcp-publisher login github-oidc
-          mv server.release.json server.json
-          mcp-publisher publish
+          mcp-publisher publish --skip-existing

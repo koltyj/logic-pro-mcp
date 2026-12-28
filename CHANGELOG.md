@@ -8,7 +8,8 @@
 - `install.sh` piped through `curl | bash` always takes the checksummed release download. It used to fall back to the parent of the current folder and could build and `sudo install` whatever Swift package was there. (#40)
 - The server no longer crashes when it receives a large batch of MIDI. It also keeps SysEx messages longer than 256 bytes whole, including ones macOS delivers in several pieces. A SysEx over 1 MiB is dropped. (#58)
 - Incoming MIDI and OSC no longer pile up in memory while the server runs.
-- Release binaries and `install.sh` source builds are signed on both the Apple Silicon and Intel halves. The Intel half used to be unsigned, which may be why macOS ignored the Accessibility permission. The signature is still ad-hoc, so macOS may ask you to grant Accessibility again after each update. (#57, #58)
+- Release binaries are signed with a Developer ID certificate on both the Apple Silicon and Intel halves. In 0.2.3 the Intel half was unsigned, which may be why macOS ignored the Accessibility permission. After updating from 0.2.3 or earlier, remove LogicProMCP from the Accessibility list and add it again. Later releases should keep the permission. (#57, #58)
+- `install.sh` source builds are signed on both halves too, but ad-hoc, so macOS may ask you to grant Accessibility again after each rebuild. (#58)
 - A malformed OSC packet no longer crashes the server. (#57)
 - The Accessibility help now tells Claude Desktop users to add LogicProMCP itself instead of a terminal app. (#57)
 
