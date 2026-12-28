@@ -1,3 +1,4 @@
+import ApplicationServices
 import XCTest
 @testable import LogicProMCP
 
@@ -56,13 +57,81 @@ final class TrackEditTests: XCTestCase {
         XCTAssertNil(changed(log(start), log(start + [color(3), regions])))
     }
 
+    /// Lanes 1... with the given regions, read the way the server reads Logic.
+    private func scan(_ lanes: [[RegionSelection.Item]], reads: inout Int) -> RegionSelection {
+        var count = 0
+        let result = RegionSelection.scan(contents: [Int](), children: { path -> [[Int]]? in
+            path.isEmpty ? lanes.indices.map { [$0] } : lanes[path[0]].indices.map { path + [$0] }
+        }, item: { path in
+            count += 1
+            return lanes[path[0]][path[1]]
+        })
+        reads = count
+        return result
+    }
+
     func testAColorNeedsProofThatNoRegionIsSelected() {
-        func state(_ regions: [Bool?]) -> String { "\(RegionSelection(regions: regions))" }
-        XCTAssertEqual(state([]), "none")
-        XCTAssertEqual(state([false, false]), "none")
-        XCTAssertEqual(state([false, true]), "some")
-        XCTAssertEqual(state([nil, true]), "some")
-        XCTAssertEqual(state([false, nil]), "unknown", "a region Logic did not answer for may be selected")
+        let off = RegionSelection.Item.region(isSelected: false), on = RegionSelection.Item.region(isSelected: true)
+        var reads = 0
+        XCTAssertEqual(scan([], reads: &reads), .none)
+        XCTAssertEqual(scan([[off, .other], [], [off]], reads: &reads), .none)
+        XCTAssertEqual(reads, 3)
+        XCTAssertEqual(scan([[off], [on, off, off], [off]], reads: &reads), .some)
+        XCTAssertEqual(reads, 2, "one selected region is enough")
+        XCTAssertEqual(scan([[off], [.unread, off], [on]], reads: &reads), .unknown)
+        XCTAssertEqual(reads, 2, "nothing after an unread region can rule it out")
+        XCTAssertEqual(RegionSelection.scan(contents: 0, children: { _ -> [Int]? in nil }, item: { _ in off }), .unknown)
+    }
+
+    /// With Logic stuck, each read takes 2 seconds to fail, and a session can have thousands of regions.
+    func testAStalledRegionReadGivesUpAndDoesNotCountAsNoneSelected() {
+        var clock = Date(timeIntervalSince1970: 0), asked = 0
+        func read(taking seconds: Double, answer: AXError) -> RegionSelection {
+            clock = Date(timeIntervalSince1970: 0)
+            asked = 0
+            return RegionSelection.limited(seconds: 2, now: { clock }) {
+                RegionSelection.scan(contents: 0, children: { $0 == 0 ? Array(1...100) : $0 <= 100 ? Array(1000...1099) : [] }, item: { _ in
+                    let result = AXReadBudget.call {
+                        asked += 1
+                        clock += seconds
+                        return answer
+                    }
+                    return result == .success ? .region(isSelected: false) : .unread
+                })
+            }
+        }
+        XCTAssertEqual(read(taking: 2, answer: .cannotComplete), .unknown)
+        XCTAssertEqual(asked, 1)
+        XCTAssertEqual(read(taking: 0.01, answer: .success), .unknown, "10,000 slow answers do not fit in the limit")
+        XCTAssertLessThanOrEqual(asked, 201)
+        XCTAssertEqual(read(taking: 0.0001, answer: .success), .none)
+        XCTAssertEqual(asked, 10_000)
+    }
+
+    /// The palette belongs to whichever project is in front when the click arrives.
+    func testAProjectSwitchDuringTheLastChecksStopsTheClick() {
+        func click(switchDuring: String?, regions: RegionSelection = .none, onTop: Bool = true) -> (refusal: ColorClick.Refusal?, clicked: Bool) {
+            var isOriginal = true, clicked = false
+            func step(_ name: String) { if switchDuring == name { isOriginal = false } }
+            let refusal = ColorClick.run(
+                regions: { step("regions"); return regions },
+                isOriginalProject: { isOriginal },
+                isPaletteOnTop: { onTop },
+                click: { clicked = true; return true }
+            )
+            return (refusal, clicked)
+        }
+        XCTAssertNil(click(switchDuring: nil).refusal)
+        XCTAssertTrue(click(switchDuring: nil).clicked)
+        let switched = click(switchDuring: "regions")
+        XCTAssertEqual(switched.refusal, .projectChanged)
+        XCTAssertFalse(switched.clicked)
+        for (result, expected) in [(click(switchDuring: nil, regions: .some), ColorClick.Refusal.regionsSelected),
+                                   (click(switchDuring: nil, regions: .unknown), .regionsUnknown),
+                                   (click(switchDuring: nil, onTop: false), .paletteCovered)] {
+            XCTAssertEqual(result.refusal, expected)
+            XCTAssertFalse(result.clicked)
+        }
     }
 
     /// Logic keeps 100 steps and drops the oldest, so a full list does not get longer.

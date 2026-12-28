@@ -300,16 +300,14 @@ struct TrackDispatcher {
         guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(read.message.utf8)) else {
             return error("Could not read the track list")
         }
-        let contents = SessionOrganizer.stackContents(tracks)
-        guard let stackRow = tracks.firstIndex(where: { $0.number == stackNumber }) else {
+        guard let closedRow = tracks.firstIndex(where: { $0.number == stackNumber }) else {
             return error("Could not find stack \(stack) with the stacks closed. Nothing was changed.")
         }
-        // A closed stack's tracks are the numbers it skips. Nothing follows the last stack, so its
-        // tracks are counted from the list read before it was closed, and again once it is flat.
-        let isLast = stackRow == tracks.count - 1
-        let lastSeen = before.compactMap(\.number).max() ?? stackNumber
+        // A closed stack's tracks are the numbers it skips. Those of the last stack show only while it
+        // is open, so they are counted again once it is flat.
+        let contents = SessionOrganizer.stackContents(tracks, lastNumber: before.compactMap(\.number).max() ?? 0)
+        let isLast = closedRow == tracks.count - 1
         let members = contents[stackNumber]
-            ?? (isLast && lastSeen > stackNumber ? (stackNumber + 1)...lastSeen : nil)
         guard isLast || members != nil else {
             return error("Could not count the tracks in stack \(stack)")
         }
@@ -330,7 +328,20 @@ struct TrackDispatcher {
         if let members, rebuilt(members) == nil {
             return error("That would leave stack \(stack) empty. Use flatten_stack to remove the stack.")
         }
-        let flattened = await router.route(operation: "track.flatten_stack", params: ["index": String(stack)])
+        // Opening the stacks again can leave other rows visible, for example with stacks inside stacks.
+        let reopened: [TrackState]
+        switch await refreshTracks(router: router, cache: cache) {
+        case .success(let fresh): reopened = fresh
+        case .failure(let message): return error("\(message) Nothing was changed.")
+        }
+        guard let stackRow = reopened.firstIndex(where: {
+            $0.isStack && $0.number == stackNumber && $0.name == before[stack].name
+        }) else {
+            return error("Stack \(stack) ('\(before[stack].name)') is no longer where it was, so nothing was changed. Read logic://tracks and try again.")
+        }
+        let flattened = await router.route(operation: "track.flatten_stack", params: [
+            "index": String(stackRow), "number": String(stackNumber), "name": before[stack].name,
+        ])
         guard flattened.isSuccess else { return error(flattened.message) }
         let loose: [TrackState]
         switch await refreshTracks(router: router, cache: cache) {

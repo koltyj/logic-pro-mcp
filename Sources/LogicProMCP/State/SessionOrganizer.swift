@@ -314,13 +314,14 @@ enum SessionOrganizer {
     }
 
     /// Track numbers inside each closed stack, keyed by the stack's own number:
-    /// the numbers between the stack and the next visible track.
-    static func stackContents(_ tracks: [TrackState]) -> [Int: ClosedRange<Int>] {
+    /// the numbers between the stack and the next visible track. Nothing follows the last stack, so
+    /// its tracks run up to `lastNumber`, the highest number seen while it was open.
+    static func stackContents(_ tracks: [TrackState], lastNumber: Int = 0) -> [Int: ClosedRange<Int>] {
         var contents: [Int: ClosedRange<Int>] = [:]
         for (row, track) in tracks.enumerated() where track.isStack {
-            guard let number = track.number, row + 1 < tracks.count,
-                  let next = tracks[row + 1].number, next > number + 1 else { continue }
-            contents[number] = (number + 1)...(next - 1)
+            guard let number = track.number else { continue }
+            let last = row + 1 < tracks.count ? tracks[row + 1].number.map { $0 - 1 } : lastNumber
+            if let last, last > number { contents[number] = (number + 1)...last }
         }
         return contents
     }

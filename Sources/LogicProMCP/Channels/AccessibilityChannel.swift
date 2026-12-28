@@ -882,58 +882,59 @@ actor AccessibilityChannel: Channel {
             guard let logWindow else { return nil }
             return (try? AXReadBudget.run(seconds: 2) { UndoLog.read(logWindow) }.get()) ?? nil
         }
-        var before = log()
-        if isNewLog {
-            // A window that just opened can still be filling its list.
-            var previous = before
-            before = await AXHelpers.poll(seconds: 2) { () -> UndoLog? in
-                let now = log()
-                defer { previous = now }
-                return now != nil && now == previous ? now : nil
-            }
-        }
+        var before: UndoLog?
         var change: UndoLog.Change?
         var repeatBlocked = false
         // Logic 13's swatches ignore AXPress, so this is a real click. A click that changes nothing
         // is repeated once, so a lost click is not mistaken for a color the tracks already had.
         for attempt in 0..<2 {
-            if let failure = await ProjectWindow.writeError() {
-                // After the first click the answer below says what is known.
-                if attempt > 0 { break }
-                return .error(failure)
+            func refuse(_ reason: String) -> ChannelResult {
+                .error(attempt == 0 ? "\(reason) Color \(color) was not applied."
+                    : "\(reason) Color \(color) was clicked once before that, so it may already have been applied to tracks \(rows).")
             }
             let palette: AXUIElement
             switch await trackPalette() {
             case .success(let found): palette = found
-            case .failure(let failure): return .error(failure.message)
+            case .failure(let failure): return refuse("\(failure.message).")
             }
             let swatches = Self.swatches(in: palette)
             guard swatches.indices.contains(color - 1) else {
-                return .error("Logic's palette has \(swatches.count) colors; choose 1-\(swatches.count)")
+                return refuse(swatches.isEmpty ? "Could not read Logic's palette." : "Logic's palette has \(swatches.count) colors; choose 1-\(swatches.count).")
             }
             let center = swatches[color - 1]
-            _ = await AXHelpers.poll(seconds: 1) { if case .none = RegionSelection.read(in: window) { true } else { nil } }
             AXHelpers.performAction(palette, kAXRaiseAction)
-            guard Self.isInWindow(palette, at: center) else {
-                if attempt > 0 {
-                    repeatBlocked = true
-                    break
-                }
-                return .error("Could not click Color \(color): another window is covering Logic's palette. Nothing was changed.")
+            if attempt == 0 {
+                before = isNewLog ? await settledLog(log) : log()
             }
-            // The last look before the click: a selected region would take the color instead of the tracks.
-            switch RegionSelection.read(in: window) {
-            case .none: break
-            case .some:
-                return .error("Regions are selected, and Color \(color) would change them instead of the tracks, so it was not applied. "
-                    + "Choose Edit > Select > Deselect All in Logic and try again.")
-            case .unknown:
-                return .error("Could not read whether regions are selected, so Color \(color) was not applied. "
-                    + "Show the Tracks area in Logic's main window and try again.")
+            // Give Logic a moment to deselect the regions. A read that fails will not get better by waiting.
+            _ = await AXHelpers.poll(seconds: 1) { () -> Bool? in
+                if case .some = RegionSelection.read(in: window) { return nil }
+                return true
             }
-            guard Self.click(at: center) else {
-                return .error("Could not click Color \(color) in Logic's palette. Nothing was changed.")
+            if let failure = await ProjectWindow.writeError() { return refuse(failure) }
+
+            // Nothing from here to the click waits.
+            let refusal = ColorClick.run(
+                regions: { RegionSelection.read(in: window) },
+                isOriginalProject: {
+                    AXLogicProElements.isMainWindow(window) && AXLogicProElements.projectIdentity(of: window) == project
+                },
+                isPaletteOnTop: { Self.isInWindow(palette, at: center) },
+                click: { Self.click(at: center) }
+            )
+            switch refusal {
+            case nil: break
+            case .regionsSelected:
+                return refuse("Regions are selected and would take the color instead of the tracks. Choose Edit > Select > Deselect All in Logic and try again.")
+            case .regionsUnknown:
+                return refuse("Could not read whether regions are selected. Show the Tracks area in Logic's main window and try again.")
+            case .projectChanged:
+                return refuse(ProjectWindow.Failure.changed.rawValue)
+            case .paletteCovered, .notSent:
+                guard attempt > 0 else { return refuse("Another window is covering Logic's palette. Move it and try again.") }
+                repeatBlocked = true
             }
+            if repeatBlocked { break }
             guard let before else {
                 // Nothing to compare with. Give Logic a moment to take the click before its windows close.
                 try? await Task.sleep(for: .milliseconds(200))
@@ -961,6 +962,16 @@ actor AccessibilityChannel: Channel {
         return .unverified(encodeResult(result).message)
     }
 
+    /// The history once it reads the same twice. A window that just opened can still be filling its list.
+    private func settledLog(_ read: () -> UndoLog?) async -> UndoLog? {
+        var previous = read()
+        return await AXHelpers.poll(seconds: 2) { () -> UndoLog? in
+            let now = read()
+            defer { previous = now }
+            return now != nil && now == previous ? now : nil
+        }
+    }
+
     /// The palette, set to color tracks. Choosing Track > Assign Track Color also deselects all regions,
     /// so it comes before every color: an open palette colors selected regions instead (measured on Logic 13).
     private func trackPalette() async -> Result<AXUIElement, AXFailure> {
@@ -968,7 +979,8 @@ actor AccessibilityChannel: Channel {
         if let failure = await pressMenu(["Track", "Assign Track Color…"]) {
             guard failure.allowFallback else { return .failure(AXFailure(failure.message)) }
             // Older Logic versions open the same palette from View > Show Colors.
-            if !wasOpen, await pressMenu(["View", "Show Colors"]) != nil { return .failure(AXFailure(failure.message)) }
+            // One that was open already may be set to color regions.
+            guard !wasOpen, await pressMenu(["View", "Show Colors"]) == nil else { return .failure(AXFailure(failure.message)) }
         }
         guard let palette = await AXHelpers.poll(seconds: 2, Self.colorPalette) else {
             return .failure(AXFailure("Logic's color palette did not open"))
@@ -983,13 +995,16 @@ actor AccessibilityChannel: Channel {
 
     /// Where to click for each color.
     private static func swatches(in palette: AXUIElement) -> [CGPoint] {
-        let cells = AXHelpers.findAllDescendants(of: palette, maxDepth: 4)
-            .filter { AXHelpers.getChildren($0).isEmpty && actions($0).contains(kAXPressAction) }
-        return SessionOrganizer.paletteSwatches(cells.compactMap { cell -> (AXUIElement, CGPoint)? in
-            guard let value: AXValue = AXHelpers.getAttribute(cell, kAXPositionAttribute) else { return nil }
-            var origin = CGPoint.zero
-            return AXValueGetValue(value, .cgPoint, &origin) ? (cell, origin) : nil
-        }).map(\.1)
+        let read = AXReadBudget.run(seconds: 5) {
+            AXHelpers.findAllDescendants(of: palette, maxDepth: 4)
+                .filter { AXHelpers.getChildren($0).isEmpty && actions($0).contains(kAXPressAction) }
+                .compactMap { cell -> (AXUIElement, CGPoint)? in
+                    guard let value: AXValue = AXHelpers.getAttribute(cell, kAXPositionAttribute) else { return nil }
+                    var origin = CGPoint.zero
+                    return AXValueGetValue(value, .cgPoint, &origin) ? (cell, origin) : nil
+                }
+        }
+        return SessionOrganizer.paletteSwatches((try? read.get()) ?? []).map(\.1)
     }
 
     /// Close the palette and the undo history if this server opened them.
@@ -1139,15 +1154,20 @@ actor AccessibilityChannel: Channel {
         return problem.map { .error($0) } ?? .success("{\"closed\":\(closed.count)}")
     }
 
-    /// Close every open stack. Returns the track numbers of the ones it closed, and why it stopped, if it did.
-    private func closeOpenStacks() async -> (closed: [Int], problem: String?) {
-        var closed: [Int] = []
+    private struct OpenStack {
+        let number: Int
+        let name: String
+    }
+
+    /// Close every open stack. Returns the ones it closed, and why it stopped, if it did.
+    private func closeOpenStacks() async -> (closed: [OpenStack], problem: String?) {
+        var closed: [OpenStack] = []
         for _ in 0..<100 {
             switch Self.openStack() {
             case .failure(let failure): return (closed, failure.message)
             case .success(nil): return (closed, nil)
             case .success(let stack?):
-                if let problem = await setStack(number: stack, open: false) { return (closed, problem) }
+                if let problem = await setStack(number: stack.number, open: false) { return (closed, problem) }
                 closed.append(stack)
             }
         }
@@ -1167,10 +1187,14 @@ actor AccessibilityChannel: Channel {
             case .failure(let exhausted): result = .error(exhausted.message)
             }
         }
-        for number in closed {
-            if let problem = await setStack(number: number, open: true) {
-                return .error("\(problem). Stack number \(number) was open before; open it in Logic. Nothing else was changed.")
-            }
+        var stillClosed: [String] = []
+        for stack in closed where await setStack(number: stack.number, open: true) != nil {
+            stillClosed.append("track number \(stack.number) ('\(stack.name)')")
+        }
+        guard stillClosed.isEmpty else {
+            let reason = result.isSuccess ? "" : "\(result.message). "
+            return .error("\(reason)These stacks were open before and could not be opened again: "
+                + "\(stillClosed.joined(separator: ", ")). Open them in Logic. Nothing else was changed.")
         }
         return result
     }
@@ -1178,8 +1202,10 @@ actor AccessibilityChannel: Channel {
     /// Open or close the stack with this track number. Returns why it could not, or nil.
     private func setStack(number: Int, open: Bool) async -> String? {
         let verb = open ? "open" : "close"
-        let header = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow)?.first {
-            AXValueExtractors.trackNumber(fromHeaderDescription: $0.description) == number
+        let header = AXReadBudget.search {
+            AXLogicProElements.trackRows(in: ProjectWindow.trackWindow)?.first {
+                AXValueExtractors.trackNumber(fromHeaderDescription: $0.description) == number
+            }
         }
         guard let arrow = header.flatMap({ AXValueExtractors.stackArrow($0.element) }) else {
             return "Could not find the stack to \(verb)"
@@ -1206,8 +1232,8 @@ actor AccessibilityChannel: Channel {
         try? openStack().get() != nil
     }
 
-    /// The track number of the first open stack.
-    private static func openStack() -> Result<Int?, AXFailure> {
+    /// The first open stack.
+    private static func openStack() -> Result<OpenStack?, AXFailure> {
         bounded {
             guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(noTrackList)) }
             for row in rows {
@@ -1219,7 +1245,7 @@ actor AccessibilityChannel: Channel {
                     guard let number = AXValueExtractors.trackNumber(fromHeaderDescription: row.description) else {
                         return .failure(AXFailure("Cannot read a stack's track number"))
                     }
-                    return .success(number)
+                    return .success(OpenStack(number: number, name: AXValueExtractors.trackName(in: row) ?? ""))
                 }
             }
             return .success(nil)
@@ -1259,6 +1285,12 @@ actor AccessibilityChannel: Channel {
                 guard let rows = AXLogicProElements.trackRows(in: window) else { return .failure(AXFailure(Self.noTrackList)) }
                 guard TrackListChange.isOnlySelection(index, in: rows.map { AXValueExtractors.rowSelection($0.element) }) else {
                     return .failure(AXFailure("Could not confirm that only stack \(index) is selected, so nothing was changed"))
+                }
+                // The caller may have found the stack earlier, by its number and name.
+                let number = AXValueExtractors.trackNumber(fromHeaderDescription: rows[index].description)
+                guard params["number"].map({ Int($0) == number }) ?? true,
+                      params["name"].map({ $0 == AXValueExtractors.trackName(in: rows[index]) }) ?? true else {
+                    return .failure(AXFailure("Track \(index) is no longer the same stack, so nothing was changed. Read logic://tracks and try again."))
                 }
                 return Self.stackKind(at: index, in: rows).flatMap {
                     $0 == .folder ? .success(command) : .failure(AXFailure(
@@ -1373,8 +1405,10 @@ actor AccessibilityChannel: Channel {
 
     /// Read from the original project's window, even when another project is in front.
     private static func trackName(at index: Int) -> String? {
-        AXLogicProElements.findTrackHeader(at: index, in: ProjectWindow.trackWindow).flatMap {
-            AXValueExtractors.trackName(in: AXSnapshot.read($0, depth: AXValueExtractors.headerDepth))
+        AXReadBudget.search {
+            AXLogicProElements.findTrackHeader(at: index, in: ProjectWindow.trackWindow).flatMap {
+                AXValueExtractors.trackName(in: AXSnapshot.read($0, depth: AXValueExtractors.headerDepth))
+            }
         }
     }
 

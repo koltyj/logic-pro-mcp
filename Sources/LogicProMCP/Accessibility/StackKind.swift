@@ -56,7 +56,8 @@ enum StackKind: String {
             return refuse("Make the track headers wider, until they show Volume and Pan. If they stay hidden, "
                 + "turn them on in Track > Configure Track Header. Then try again.")
         }
-        guard stack.unknown.isEmpty, stack.controls == [.common, .arrow, .volume] else {
+        guard stack.controls == [.common, .arrow, .volume], stack.unknown.isEmpty else {
+            guard !stack.unknown.isEmpty else { return refuse("Logic did not answer for its whole track header. Try again.") }
             let names = stack.unknown.map { "\"\($0)\"" }.joined(separator: ", ")
             return refuse("Its track header also shows \(names), which this server does not know. Turn that off in Track > Configure Track Header and try again.")
         }
@@ -78,7 +79,9 @@ extension StackKind.Header {
     init(_ header: AXSnapshot, size: CGSize?) {
         self.init(controls: Set(header.children.map(StackKind.Control.init)), size: size)
         isReadable = header.isComplete && header.descendants.allSatisfy(\.isComplete)
-        unknown = header.children.filter { StackKind.Control($0) == .unknown }.map { $0.label ?? $0.role ?? "a control" }
+        unknown = header.children.filter { StackKind.Control($0) == .unknown }.map { control in
+            [control.label, control.role].compactMap { $0 }.first { !$0.isEmpty } ?? "a control without a name"
+        }
             + Self.unknownStates(in: header.description)
     }
 

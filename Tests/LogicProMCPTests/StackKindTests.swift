@@ -65,6 +65,10 @@ final class StackKindTests: XCTestCase {
         XCTAssertTrue(refusal(stack(), among: [(withoutRecord, full)]).contains("Turn on Record Enable in"))
         XCTAssertTrue(refusal(stack(), among: [(stack(), full)]).contains("Open a stack or show an audio track"))
         XCTAssertTrue(refusal(stack([control(kAXCheckBoxRole, "On/Off")]), among: [(audio, full)]).contains("\"On/Off\""))
+        XCTAssertTrue(refusal(stack([control(kAXGroupRole, "")]), among: [(audio, full)]).contains("\"AXGroup\""), "a control without a name")
+        var withoutCommon = stack()
+        withoutCommon.children.removeAll { ![kAXDisclosureTriangleRole, kAXSliderRole].contains($0.role) }
+        XCTAssertFalse(refusal(withoutCommon, among: [(audio, full)]).contains("also shows"), "nothing extra to name")
     }
 
     func testAFolderShowsOnlyTheFolderControlsNextToAHeaderThatShowsTheRest() {
