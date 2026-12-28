@@ -322,20 +322,39 @@ final class SessionOrganizerTests: XCTestCase {
         }
     }
 
-    func testMixerIsOnlyUsedForSelectionWhenItLinesUpWithTheTracks() {
-        // Strip order read from a Logic 13 project with the Mixer in Tracks view.
+    func testMixerStripsFollowTheTracks() {
         let tracks = ["Beat", "Hook 1", "Reverb"]
-        XCTAssertTrue(SessionOrganizer.mixerMatchesTracks(stripNames: tracks, trackNames: tracks))
-        XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: ["Beat", "Preview", "Hook 1"], trackNames: tracks))
-        XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: ["Beat", "Hook 1"], trackNames: tracks))
-        XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(stripNames: [], trackNames: []))
+        func strips(_ names: [String]) -> [Int?]? {
+            SessionOrganizer.mixerStrips(stripNames: names, trackNames: tracks)
+        }
+        XCTAssertEqual(strips(tracks + ["Stereo Out", "Master"]), [0, 1, 2])
+        XCTAssertNil(strips(["Beat", "Hook 1"]))
+        XCTAssertNil(strips(["Reverb", "Hook 1", "Beat"]), "strips in another order name other tracks")
+        XCTAssertNil(SessionOrganizer.mixerStrips(stripNames: [], trackNames: []))
         // After organize renamed a new stack to "Vocals", its strip still read "Sub 1".
         let afterStack = ["Beat", "Vocals", "Reverb"]
-        XCTAssertTrue(SessionOrganizer.mixerMatchesTracks(
-            stripNames: ["Beat", "Sub 1", "Reverb"], trackNames: afterStack, stackRows: [1]))
-        XCTAssertFalse(SessionOrganizer.mixerMatchesTracks(
+        XCTAssertEqual(SessionOrganizer.mixerStrips(
+            stripNames: ["Beat", "Sub 1", "Reverb", "Stereo Out"], trackNames: afterStack, stackRows: [1]), [0, 1, 2])
+        XCTAssertEqual(SessionOrganizer.mixerStrips(
+            stripNames: ["Beat", "Sub 1", "Stereo Out", "Master"], trackNames: ["Beat", "Vocals"], stackRows: [1]), [0, 1],
+            "a stack at the end is the strip after the last track, not the output")
+        XCTAssertNil(SessionOrganizer.mixerStrips(
             stripNames: ["Beat", "Sub 1", "Delay"], trackNames: afterStack, stackRows: [1]),
             "only stack rows may differ")
+    }
+
+    /// Measured in Logic 13 with the output track shown: a bus without a track sits before the output.
+    func testABusWithoutATrackDoesNotBlockOtherTracks() {
+        let tracks = ["Kick", "Snare", "Aux 3", "Stereo Out"]
+        XCTAssertEqual(SessionOrganizer.mixerStrips(
+            stripNames: ["Kick", "Snare", "Aux 3", "Aux 2", "Stereo Out", "Master"], trackNames: tracks), [0, 1, 2, 4])
+    }
+
+    func testAStripThatCouldBeEitherOfTwoIsNotGuessed() {
+        XCTAssertEqual(SessionOrganizer.mixerStrips(
+            stripNames: ["Kick", "Verb", "Verb", "Stereo Out"], trackNames: ["Kick", "Verb", "Stereo Out"]), [0, nil, 3])
+        XCTAssertEqual(SessionOrganizer.mixerStrips(
+            stripNames: ["Gtr", "Gtr", "Stereo Out"], trackNames: ["Gtr", "Gtr"]), [0, 1], "two tracks, two strips")
     }
 
     func testPaletteSwatchesFollowTheGridAndSkipTheResetButton() {
@@ -610,7 +629,8 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertFalse(result.isError == true, text(result))
         let mutations = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
         XCTAssertEqual(mutations, [
-            "track.rename", "track.set_color", "track.set_color", "track.create_stack", "track.close_stacks",
+            "track.rename", "track.set_color", "track.set_color", "track.close_color_windows",
+            "track.create_stack", "track.close_stacks",
         ], "a new stack inherits its first track's color")
         let destinations = await channel.writeProjects
         XCTAssertEqual(destinations, Array(repeating: "Original", count: mutations.count))
@@ -626,7 +646,32 @@ final class TrackOrganizeDispatchTests: XCTestCase {
 
         XCTAssertTrue(result.isError == true)
         XCTAssertTrue(text(result).contains("Stopped at stack Drums"))
-        XCTAssertTrue(text(result).contains("accepted Color 1 for tracks [0, 1]"))
+        XCTAssertTrue(text(result).contains("Color 1 for tracks [0, 1] (Logic recorded the change)"))
+    }
+
+    /// Logic ignored every color after the first, and organize reported them all as accepted.
+    func testOrganizeSaysWhichColorsLogicDidNotRecord() async {
+        for (changed, words) in [(false, "Logic recorded no change"), (nil, "sent, not confirmed")] as [(Bool?, String)] {
+            let channel = FakeLogicChannel(tracks: [track(0, "Kick"), track(1, "Pad")], colorChanged: changed)
+            let (router, cache) = await setUp(channel)
+            let result = await organize(params: [:], router: router, cache: cache)
+            XCTAssertFalse(result.isError == true, text(result))
+            XCTAssertEqual(text(result).components(separatedBy: words).count - 1, 2, text(result))
+            XCTAssertFalse(text(result).contains("recorded the change"), text(result))
+            let remembered = await cache.getTracks().map(\.color)
+            XCTAssertEqual(remembered, [nil, nil], "a color Logic did not record is not known")
+        }
+    }
+
+    func testOrganizeClosesTheColorWindowsOnceEvenWhenAColorFails() async {
+        for failing in [nil, "track.set_color"] {
+            let channel = FakeLogicChannel(tracks: [track(0, "Kick"), track(1, "Pad"), track(2, "Vox")], failing: failing)
+            let (router, cache) = await setUp(channel)
+            _ = await organize(params: ["stack": .bool(false)], router: router, cache: cache)
+            let calls = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
+            XCTAssertEqual(calls.filter { $0 == "track.close_color_windows" }.count, 1)
+            XCTAssertEqual(calls.last, "track.close_color_windows")
+        }
     }
 
     func testSecondOrganizeOnlyResendsLooseTrackColors() async {
@@ -641,7 +686,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let second = await organize(params: [:], router: router, cache: cache)
         XCTAssertFalse(second.isError == true, text(second))
         let calls = await channel.calls.dropFirst(start).map(\.operation)
-        XCTAssertEqual(calls.filter { !$0.contains(".get_") }, Array(repeating: "track.set_color", count: 3))
+        XCTAssertEqual(calls.filter { !$0.contains(".get_") }, Array(repeating: "track.set_color", count: 3) + ["track.close_color_windows"])
         let visible = await cache.getTracks()
         XCTAssertEqual(visible.map(\.name), created.map(\.name))
         XCTAssertEqual(visible.map(\.color), created.map(\.color))
@@ -676,11 +721,12 @@ final class TrackOrganizeDispatchTests: XCTestCase {
             let (router, cache) = await setUp(channel)
             let result = await organize(params: [:], router: router, cache: cache) {
                 let calls = await channel.calls.map(\.operation).filter { $0 != "project.get_identity" }
-                if limit == 3 { return calls.suffix(2) == ["track.get_tracks", "track.get_tracks"] ? .changed : .current }
+                if limit == 3 { return calls.suffix(2) == ["track.close_color_windows", "track.get_tracks"] ? .changed : .current }
                 if limit == 4 { return calls.suffix(2) == ["track.create_stack", "track.get_tracks"] ? .changed : .current }
                 return calls.filter { !$0.contains(".get_") }.count < limit ? .current : .changed
             }
-            let actual = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
+            // Closing the server's own color windows changes no project.
+            let actual = await channel.calls.map(\.operation).filter { !$0.contains(".get_") && $0 != "track.close_color_windows" }
             XCTAssertEqual(actual, Array(writes.prefix(limit)), "Switch before \(writes[limit])")
             XCTAssertTrue(result.isError == true && text(result).contains("project changed"), text(result))
             XCTAssertTrue(text(result).contains("renamed track 0 to Kick"), text(result))
@@ -724,7 +770,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertTrue(missed)
         XCTAssertFalse(result.isError == true, text(result))
         let writes = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
-        XCTAssertEqual(writes, ["track.rename", "track.set_color"])
+        XCTAssertEqual(writes, ["track.rename", "track.set_color", "track.close_color_windows"])
     }
 
     func testFailureReadbackOmitsTracksFromAnotherProject() async {
@@ -811,7 +857,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let cases = [
             ("track.rename", ["Not attempted: rename track 1; color tracks", "0 Kick.wav"]),
             ("track.set_color", ["renamed track 0 to Kick", "Stopped at color tracks", "Not attempted: color tracks", "Current track list unavailable"]),
-            ("name_new_stack", ["color readback unavailable", "Stopped at stack Drums", "could not name",
+            ("name_new_stack", ["Logic recorded the change", "Stopped at stack Drums", "could not name",
                                 "Not attempted: stack Vocals", "0 Stack 1 [stack]", "1 Kick", "4 LV"]),
             ("close_new_stacks", ["Stopped at close new stacks", "stacked", "0 Drums [stack]", "1 Kick", "2 SN"]),
         ]
@@ -921,15 +967,19 @@ private actor FakeLogicChannel: Channel {
     private var script: [[TrackState]]
 
     private let selected: [Int]
+    /// Whether Logic recorded the color, or nil when that cannot be read.
+    private let colorChanged: Bool?
 
     init(tracks: [TrackState], stackKind: String = "folder", failing: String? = nil,
-         script: [[TrackState]] = [], selected: [Int] = [], failReadback: Bool = false) {
+         script: [[TrackState]] = [], selected: [Int] = [], failReadback: Bool = false,
+         colorChanged: Bool? = true) {
         self.tracks = tracks
         self.stackKind = stackKind
         self.failing = failing
         self.failReadback = failReadback
         self.script = script
         self.selected = selected
+        self.colorChanged = colorChanged
     }
 
     private func reindex() {
@@ -962,7 +1012,8 @@ private actor FakeLogicChannel: Channel {
             return .success("ok")
         case "track.set_color":
             let rows = params["indices"].map { $0.split(separator: ",").compactMap { Int($0) } } ?? selected
-            return .unverified("{\"tracks\":\(rows),\"color\":\(params["color"] ?? "0")}")
+            let changed = colorChanged.map { ",\"changed\":\($0)" } ?? ""
+            return .unverified("{\"tracks\":\(rows),\"color\":\(params["color"] ?? "0")\(changed)}")
         case "track.get_stack_kind":
             return .success("{\"kind\":\"\(stackKind)\"}")
         case "track.close_stacks":

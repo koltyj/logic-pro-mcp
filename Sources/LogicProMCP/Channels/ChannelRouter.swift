@@ -66,6 +66,7 @@ actor ChannelRouter {
         "track.set_arm":              [.accessibility],
         "track.duplicate":            [.accessibility],
         "track.set_color":            [.accessibility],
+        "track.close_color_windows":  [.accessibility],
         "track.create_stack":         [.accessibility],
         "track.flatten_stack":        [.accessibility],
         "track.get_stack_kind":       [.accessibility],

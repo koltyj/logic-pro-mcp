@@ -44,7 +44,7 @@ A preview leaves stacks open. Applying the plan closes them first, which hides t
 Notes on how these work:
 
 - **Colors are numbered 1 to 96.** Logic's color palette has 4 rows of 24 swatches. Number 1 is the top-left swatch, and the count goes left to right, top row first. The top row has the brightest colors.
-- **Color readback is limited.** Logic does not report a track's color to Accessibility. `logic://tracks` shows the colors this server set; colors set by hand in Logic show as `null`.
+- **Color readback is limited.** Logic does not report a track's color to Accessibility. `logic://tracks` shows the colors this server set; colors set by hand in Logic show as `null`. `set_color` checks Logic's Undo History instead, so it briefly opens that window. It answers `changed: true` when Logic recorded the color and `changed: false` when it recorded nothing, usually because the track already had that color.
 - **Adding to or removing from a stack** works by ungrouping the folder stack and stacking the new set of tracks again, because Logic has no "move into stack" command.
 - **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them, because ungrouping a summing stack deletes its channel strip and plugins.
 - **One command at a time.** Track and organize calls queue behind each other, so two calls sent at once can't act on each other's selection.

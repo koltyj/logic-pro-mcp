@@ -124,7 +124,8 @@ public enum LogicProTools {
             params: """
                 select: {index} or {name}. rename: {index, name}. mute/solo/arm/input_monitoring: {index, enabled}. \
                 delete/duplicate: {index}. set_color: {indices: [Int], color: 1-96} (Logic's palette, \
-                4 rows of 24, top-left is 1). create_stack: {indices: [Int], kind: "folder"|"summing", \
+                4 rows of 24, top-left is 1); answers changed: true when Logic recorded it, false when the \
+                tracks already had it. create_stack: {indices: [Int], kind: "folder"|"summing", \
                 name?}. flatten_stack: {index} of the stack's main track. stack_add/stack_remove: \
                 {stack, indices}. set_color and create_stack accept {use_selection: true} instead of \
                 indices. create_* take no params.

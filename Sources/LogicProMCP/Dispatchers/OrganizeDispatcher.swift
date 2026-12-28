@@ -188,15 +188,29 @@ struct OrganizeDispatcher {
             report.done.append("renamed track \(rename.index) to \(rename.name)")
         }
 
-        for group in plan.colors {
-            if let reason = await projectError() { return interrupted(reason) }
-            let result = await TrackDispatcher.handle(
-                command: "set_color",
-                params: ["indices": .array(group.indices.map(Value.int)), "color": .int(group.color)],
-                router: router, cache: cache
-            )
-            guard result.isError != true else { return await stopped(result) }
-            report.done.append("Logic accepted Color \(group.color) for tracks \(group.indices) (color readback unavailable)")
+        func colorTracks() async -> CallTool.Result? {
+            for group in plan.colors {
+                if let reason = await projectError() { return interrupted(reason) }
+                let result = await TrackDispatcher.setColor(
+                    group.color, on: ["indices": group.indices.map(String.init).joined(separator: ",")],
+                    keepWindows: true, router: router, cache: cache
+                )
+                guard result.isSuccess else { return await stopped(error(result.message)) }
+                let outcome = switch TrackDispatcher.colorResult(result.message)?.changed {
+                case true: "Logic recorded the change"
+                case false: "Logic recorded no change, so they most likely have it already"
+                case nil: "sent, not confirmed"
+                }
+                report.colorOutcomes.append(outcome)
+                report.done.append("Color \(group.color) for tracks \(group.indices) (\(outcome))")
+            }
+            return nil
+        }
+        if !plan.colors.isEmpty {
+            let failure = await colorTracks()
+            // An open palette slows every step after it.
+            _ = await router.route(operation: "track.close_color_windows")
+            if let failure { return failure }
         }
 
         for step in plan.stacks {
@@ -264,6 +278,8 @@ struct OrganizeDispatcher {
         let dryRun: Bool
         let closedExisting: Bool
         var done: [String] = []
+        /// One per color step that ran, in the plan's order.
+        var colorOutcomes: [String] = []
 
         func summary() -> String {
             var lines = [dryRun ? "Plan (dry run, nothing changed):" : "Organized \(tracks.count) tracks:"]
@@ -273,15 +289,16 @@ struct OrganizeDispatcher {
                 let newName = plan.renames.first { $0.index == track.id }.map { " -> \($0.name)" } ?? ""
                 lines.append("  \(track.id) \(track.name)\(newName) [\(group)]")
             }
-            for group in plan.colors {
-                lines.append("  color \(group.color): tracks \(group.indices)")
+            for (step, group) in plan.colors.enumerated() {
+                let outcome = colorOutcomes.indices.contains(step) ? " - \(colorOutcomes[step])" : ""
+                lines.append("  color \(group.color): tracks \(group.indices)\(outcome)")
             }
             for step in plan.stacks {
                 lines.append("  stack \(step.name): \(step.memberNames.joined(separator: ", "))")
             }
             if plan.stacks.isEmpty { lines.append("  no new stacks") }
             else { lines.append(dryRun ? "  close new stacks" : "  closed new stacks") }
-            lines.append("Logic does not report colors back. The server remembers accepted requests by track name.")
+            lines.append("Logic does not show a track's color to the server. A color counts as applied when Logic's undo history records it.")
             return lines.joined(separator: "\n")
         }
 

@@ -110,13 +110,7 @@ struct TrackDispatcher {
             case .success(let parsed): targets = parsed
             case .failure(let message): return error(message)
             }
-            let result = await router.route(
-                operation: "track.set_color",
-                params: targets.merging(["color": String(color)]) { $1 }
-            )
-            if result.isSuccess {
-                await recordColor(color, rows: coloredRows(result.message), router: router, cache: cache)
-            }
+            let result = await setColor(color, on: targets, router: router, cache: cache)
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "create_stack":
@@ -219,10 +213,23 @@ struct TrackDispatcher {
         return .failure("indices is required (or use_selection: true)")
     }
 
-    /// Rows the channel reports it colored: `{"tracks":[0,1],...}`.
-    static func coloredRows(_ message: String) -> [Int] {
-        struct Colored: Decodable { let tracks: [Int] }
-        return (try? JSONDecoder().decode(Colored.self, from: Data(message.utf8)))?.tracks ?? []
+    /// Color tracks, and remember the color if Logic recorded the change. `keepWindows` leaves the
+    /// palette open for the next color; `track.close_color_windows` closes it.
+    static func setColor(
+        _ color: Int, on targets: [String: String], keepWindows: Bool = false, router: ChannelRouter, cache: StateCache
+    ) async -> ChannelResult {
+        var params = targets
+        params["color"] = String(color)
+        if keepWindows { params["keep_windows"] = "true" }
+        let result = await router.route(operation: "track.set_color", params: params)
+        if result.isSuccess, let answer = colorResult(result.message), answer.changed == true {
+            await recordColor(color, rows: answer.tracks, router: router, cache: cache)
+        }
+        return result
+    }
+
+    static func colorResult(_ message: String) -> TrackColorResult? {
+        try? JSONDecoder().decode(TrackColorResult.self, from: Data(message.utf8))
     }
 
     /// Record a color against the tracks now at `rows`. Re-reads Logic first,

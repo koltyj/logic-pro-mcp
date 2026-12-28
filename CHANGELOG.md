@@ -26,7 +26,11 @@
 
 ### Fixed
 
-- `logic_organize` recognizes more studio abbreviations and keeps distinct bounce names. It resends colors, checks the project before each write, and refuses index overrides while stacks are open. On failure it lists completed and skipped steps and reports the visible tracks when available.
+- `logic_organize` recognizes more studio abbreviations and keeps distinct bounce names. It checks the project before each write, and refuses index overrides while stacks are open. On failure it lists completed and skipped steps and reports the visible tracks when available.
+- Every color lands. Logic applied only the first color of a run, while `logic_organize` and `set_color` reported all of them as accepted, because the menu title they checked was already there from the first one. A color now counts as applied only when Logic's Undo History gains an entry. Otherwise the answer says that Logic recorded no change, or that it can't be confirmed. The server opens the Undo History and Color windows while it colors and closes the ones it opened, which also makes the stack step much faster.
+- Renaming no longer fails at random, which used to stop most `logic_organize` runs partway and leave new stacks unnamed. The server typed into whichever name field had keyboard focus, and did not find Rename Track while Logic still showed "Rename 2 Tracks" for an earlier selection.
+- A bus without a track no longer makes every track unselectable when the output track is shown. If the Mixer's strips can't be matched to the tracks, the error says so.
+- If the project changes while a stack is being created, its dialog is closed. The report says when a color, name or stack may already have been applied.
 - An open Browser no longer stalls reading tracks, and its rows are never reported as tracks. If the track list can't be found, you get an error that says why. (#55)
 - The server puts far less load on Logic. Only the transport is read in the background now. It pauses during commands and slows down when idle or when Logic is in the background. Tracks, the Mixer and project info are read when asked for, each in one pass.
 - If Logic stops answering, a read gives up after the first 2-second timeout and says so. It used to wait on every remaining track and could then report wrong states as real.

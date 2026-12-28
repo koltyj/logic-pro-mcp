@@ -278,8 +278,8 @@ enum AXLogicProElements {
     }
 
     /// Find a track header at a specific index (0-based).
-    static func findTrackHeader(at index: Int) -> AXUIElement? {
-        guard let headers = getTrackHeaders() else { return nil }
+    static func findTrackHeader(at index: Int, in window: AXUIElement? = mainWindow()) -> AXUIElement? {
+        guard let headers = getTrackHeaders(in: window) else { return nil }
         let rows = AXHelpers.getChildren(headers)
         guard index >= 0 && index < rows.count else { return nil }
         return rows[index]
@@ -457,8 +457,8 @@ enum AXLogicProElements {
     }
 
     /// Find the track name text field on a header.
-    static func findTrackNameField(trackIndex: Int) -> AXUIElement? {
-        guard let header = findTrackHeader(at: trackIndex) else { return nil }
+    static func findTrackNameField(trackIndex: Int, in window: AXUIElement?) -> AXUIElement? {
+        guard let header = findTrackHeader(at: trackIndex, in: window) else { return nil }
         return AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 4)
             ?? AXHelpers.findDescendant(of: header, role: kAXStaticTextRole, maxDepth: 4)
     }
