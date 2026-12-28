@@ -69,14 +69,30 @@ struct OrganizeDispatcher {
         CallTool.Result(content: [.text(text: message, annotations: nil, _meta: nil)], isError: true)
     }
 
-    private static func projectCheck() -> () async -> Bool {
-        guard let window = AXLogicProElements.mainWindow() else { return { false } }
-        let document: String? = AXHelpers.getAttribute(window, kAXDocumentAttribute)
-        let title = AXHelpers.getTitle(window)
+    enum ProjectStatus {
+        case current, changed, unreadable, notRunning, notTrusted
+    }
+
+    private static func projectCheck() -> () async -> ProjectStatus {
+        var original: AXUIElement?
+        var identity: String?
+        var useTitle = false
         return {
-            guard AXLogicProElements.isMainWindow(window) else { return false }
-            if let document { return AXHelpers.getAttribute(window, kAXDocumentAttribute) == document }
-            return title != nil && AXHelpers.getTitle(window) == title
+            guard let window = AXLogicProElements.mainWindow() else {
+                if !ProcessUtils.isLogicProRunning { return .notRunning }
+                if !PermissionChecker.checkAccessibility() { return .notTrusted }
+                return .unreadable
+            }
+            if let original, !CFEqual(original, window) { return .changed }
+            let document: String? = AXHelpers.getAttribute(window, kAXDocumentAttribute)
+            if original == nil { useTitle = document == nil }
+            guard let value = useTitle ? AXHelpers.getTitle(window) : document, !value.isEmpty else {
+                return .unreadable
+            }
+            if let identity, value != identity { return .changed }
+            original = window
+            identity = value
+            return .current
         }
     }
 
@@ -84,34 +100,57 @@ struct OrganizeDispatcher {
         params: [String: Value],
         router: ChannelRouter,
         cache: StateCache,
-        isCurrent: () async -> Bool = projectCheck(),
-        hasOpenStacks: () -> Bool = {
+        projectStatus: () async -> ProjectStatus = projectCheck(),
+        hasOpenStacks: () -> Bool? = {
             let headers = AXLogicProElements.allTrackHeaders()
-            return headers.isEmpty || headers.compactMap(AXValueExtractors.stackArrow).contains {
-                (AXHelpers.getValue($0) as? NSNumber)?.intValue != 0
+            guard !headers.isEmpty else { return nil }
+            for arrow in headers.compactMap(AXValueExtractors.stackArrow) {
+                guard let value = AXHelpers.getValue(arrow) as? NSNumber else { return nil }
+                if value.intValue != 0 { return true }
             }
+            return false
         }
     ) async -> CallTool.Result {
         let options: Options
         switch parse(params) {
         case .success(let parsed): options = parsed
-        case .failure(let message): return error(message)
+        case .failure(let message): return error("\(message)\nNothing changed.")
         }
+
+        func projectError() async -> String? {
+            for attempt in 0...2 {
+                if attempt > 0 {
+                    do { try await Task.sleep(for: .milliseconds(50)) } catch { return "Cancelled" }
+                }
+                switch await projectStatus() {
+                case .current: return nil
+                case .changed: return "The project changed. Stopped to protect the other project."
+                case .notRunning: return "Logic Pro is not running."
+                case .notTrusted: return "Accessibility access is not granted. Enable it in System Settings > Privacy & Security > Accessibility."
+                case .unreadable: continue
+                }
+            }
+            return "Could not read the Logic Pro project window. Make sure a project is open."
+        }
+
+        var closedExisting = false
         func beforePlan(_ reason: String) -> CallTool.Result {
-            let state = options.dryRun ? "Nothing changed." : "No rename, color or stack creation attempted. Any stacks closed remain closed."
+            let state = closedExisting ? "Requested stack closure. No rename, color or stack creation attempted." : "Nothing changed."
             return error("\(reason)\n\(state)")
         }
 
+        if let reason = await projectError() { return beforePlan(reason) }
         let indexed = !options.names.isEmpty || !options.categories.isEmpty
-        let open = (options.dryRun || indexed) && hasOpenStacks()
-        let warning = "Closing open stacks hides their members and changes track indices. Close the stacks and preview again before using names or categories."
-        if open && indexed { return error(warning) }
-        let changed = "The project changed or its window is unavailable. Stopped to protect the other project."
-        guard await isCurrent() else { return error(changed) }
-
-        // A closed stack hides its tracks, so with every stack closed the visible
-        // tracks are exactly the ones not yet in a stack.
-        if !options.dryRun && !indexed {
+        let unreadable = "Could not read the track headers or stack controls."
+        guard let open = hasOpenStacks() else { return beforePlan(unreadable) }
+        let warning = """
+            Closing open stacks hides their members and changes track indices. \
+            Run logic_organize({params: {rename: false, color: false, stack: false}}) \
+            to close stacks and get the new indices before using names or categories.
+            """
+        if open && indexed { return beforePlan(warning) }
+        if open && !options.dryRun {
+            if let reason = await projectError() { return beforePlan(reason) }
             let closed = await router.route(operation: "track.close_stacks")
             guard closed.isSuccess else {
                 return error("""
@@ -119,6 +158,7 @@ struct OrganizeDispatcher {
                     Some stacks may be closed. No rename, color or stack creation attempted.
                     """)
             }
+            closedExisting = true
         }
         let tracks: [TrackState]
         switch await TrackDispatcher.refreshTracks(router: router, cache: cache) {
@@ -128,8 +168,11 @@ struct OrganizeDispatcher {
         guard !tracks.isEmpty else {
             return beforePlan("The project has no tracks to organize")
         }
-        guard await isCurrent() else { return beforePlan(changed) }
-        if indexed && hasOpenStacks() { return error(warning) }
+        if let reason = await projectError() { return beforePlan(reason) }
+        if !options.dryRun || indexed {
+            guard let stillOpen = hasOpenStacks() else { return beforePlan(unreadable) }
+            if stillOpen { return beforePlan(closedExisting ? "A stack is still open." : warning) }
+        }
         if let bad = options.names.keys.first(where: { !tracks.indices.contains($0) })
             ?? options.categories.keys.first(where: { !tracks.indices.contains($0) }) {
             return beforePlan("Track \(bad) does not exist (\(tracks.count) tracks)")
@@ -150,21 +193,30 @@ struct OrganizeDispatcher {
             color: options.color,
             stack: options.stack
         )
-        var report = Report(tracks: tracks, plan: plan, dryRun: options.dryRun)
+        var projected = tracks
+        for rename in plan.renames {
+            guard projected.indices.contains(rename.index) else { return beforePlan("Invalid track index \(rename.index).") }
+            projected[rename.index].name = rename.name
+        }
+        for step in plan.stacks where SessionOrganizer.locate(names: step.memberNames, in: projected) == nil {
+            return beforePlan("Duplicate names across groups prevent stacking \(step.memberNames). Choose distinct names.")
+        }
+        var report = Report(tracks: tracks, plan: plan, dryRun: options.dryRun, closedExisting: closedExisting)
         if options.dryRun { return report.result(warning: open ? warning : nil) }
 
-        func projectChanged() -> CallTool.Result {
-            report.stopped(error(changed), current: .failure("Original project unavailable"), attempted: false)
+        func interrupted(_ reason: String) -> CallTool.Result {
+            report.stopped(error(reason), current: .failure("Original project unavailable"), attempted: false)
         }
 
         func stopped(_ failure: CallTool.Result) async -> CallTool.Result {
-            guard await isCurrent() else { return report.stopped(failure, current: .failure(changed)) }
+            if let reason = await projectError() { return report.stopped(failure, current: .failure(reason)) }
             let current = await TrackDispatcher.refreshTracks(router: router, cache: cache)
+            if let reason = await projectError() { return report.stopped(failure, current: .failure(reason)) }
             return report.stopped(failure, current: current)
         }
 
         for rename in plan.renames {
-            guard await isCurrent() else { return projectChanged() }
+            if let reason = await projectError() { return interrupted(reason) }
             let result = await TrackDispatcher.handle(
                 command: "rename",
                 params: ["index": .int(rename.index), "name": .string(rename.name)],
@@ -175,7 +227,7 @@ struct OrganizeDispatcher {
         }
 
         for group in plan.colors {
-            guard await isCurrent() else { return projectChanged() }
+            if let reason = await projectError() { return interrupted(reason) }
             let result = await TrackDispatcher.handle(
                 command: "set_color",
                 params: ["indices": .array(group.indices.map(Value.int)), "color": .int(group.color)],
@@ -186,7 +238,7 @@ struct OrganizeDispatcher {
         }
 
         for step in plan.stacks {
-            guard await isCurrent() else { return projectChanged() }
+            if let reason = await projectError() { return interrupted(reason) }
             let current: [TrackState]
             switch await TrackDispatcher.refreshTracks(router: router, cache: cache) {
             case .success(let fresh): current = fresh
@@ -197,7 +249,7 @@ struct OrganizeDispatcher {
                 let message = "Could not find exactly the tracks \(step.memberNames) outside other stacks, so nothing was selected. Rename duplicates and run logic_organize again."
                 return await stopped(error(message))
             }
-            guard await isCurrent() else { return projectChanged() }
+            if let reason = await projectError() { return interrupted(reason) }
             let created = await TrackDispatcher.handle(
                 command: "create_stack",
                 params: [
@@ -210,22 +262,26 @@ struct OrganizeDispatcher {
             guard created.isError != true else { return await stopped(created) }
             report.done.append("stacked \(step.memberNames) as \(step.name)")
             // A new stack takes its first track's color, which is already the group color.
-            if options.color, let stackIndex = createdStackIndex(created), await isCurrent(),
-               case .success(let rows) = await TrackDispatcher.refreshTracks(router: router, cache: cache),
-               rows.indices.contains(stackIndex), rows[stackIndex].isStack, rows[stackIndex].name == step.name {
-                await cache.recordAssignedColor(step.color, forTrackNamed: step.name)
+            if options.color, let stackIndex = createdStackIndex(created) {
+                if let reason = await projectError() { return interrupted(reason) }
+                if case .success(let rows) = await TrackDispatcher.refreshTracks(router: router, cache: cache),
+                   rows.indices.contains(stackIndex), rows[stackIndex].isStack, rows[stackIndex].name == step.name {
+                    await cache.recordAssignedColor(step.color, forTrackNamed: step.name)
+                }
             }
         }
         if !plan.stacks.isEmpty {
-            guard await isCurrent() else { return projectChanged() }
+            if let reason = await projectError() { return interrupted(reason) }
             let closed = await router.route(operation: "track.close_stacks")
             guard closed.isSuccess else { return await stopped(error(closed.message)) }
             report.done.append("closed new stacks")
         }
-        guard await isCurrent() else { return projectChanged() }
+        if let reason = await projectError() { return interrupted(reason) }
+        if plan.renames.isEmpty && plan.colors.isEmpty && plan.stacks.isEmpty { return report.result() }
         if case .failure(let reason) = await TrackDispatcher.refreshTracks(router: router, cache: cache) {
             return report.stopped(error(reason), current: .failure(reason))
         }
+        if let reason = await projectError() { return interrupted(reason) }
         return report.result()
     }
 
@@ -244,10 +300,12 @@ struct OrganizeDispatcher {
         let tracks: [TrackState]
         let plan: SessionOrganizer.Plan
         let dryRun: Bool
+        let closedExisting: Bool
         var done: [String] = []
 
         func summary() -> String {
             var lines = [dryRun ? "Plan (dry run, nothing changed):" : "Organized \(tracks.count) tracks:"]
+            if closedExisting { lines.append("Closed existing stacks. Track indices below reflect the closed stacks.") }
             for track in tracks {
                 let group = plan.categories[track.id]?.rawValue ?? "output, left alone"
                 let newName = plan.renames.first { $0.index == track.id }.map { " -> \($0.name)" } ?? ""
@@ -282,11 +340,12 @@ struct OrganizeDispatcher {
                 if case .text(let text, _, _) = content { return text }
                 return nil
             }.joined(separator: " ")
+            let completed = (closedExisting ? ["closed existing stacks"] : []) + done
             var lines = [
                 "Stopped at \(step): \(reason)",
-                "Already done: \((["confirmed stacks closed"] + done).joined(separator: "; "))",
+                "Already done: \(completed.isEmpty ? "none" : completed.joined(separator: "; "))",
                 "Not attempted: \(skipped.isEmpty ? "none" : skipped.joined(separator: "; "))",
-                "No rollback. Check the session before retrying.",
+                !attempted && completed.isEmpty ? "Nothing changed." : "No rollback. Check the session before retrying.",
             ]
             switch current {
             case .success(let rows):

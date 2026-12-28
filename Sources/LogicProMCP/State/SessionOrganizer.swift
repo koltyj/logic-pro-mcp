@@ -49,7 +49,7 @@ enum SessionOrganizer {
             case .guitars:
                 ["gtr", "agtr", "egtr", "acgtr", "guitar", "gitar", "acoustic", "strat", "tele", "riff"]
             case .keys:
-                ["piano", "pno", "rhds", "hammond", "b3", "celest", "wurlitzer", "keys", "key", "rhodes", "wurli", "organ", "epiano", "ep", "clav"]
+                ["piano", "pno", "rhds", "hammond", "b3", "celest", "keys", "key", "rhodes", "wurli", "organ", "epiano", "ep", "clav"]
             case .orchestral:
                 ["string", "violin", "viola", "cello", "orch", "brass", "horn", "trumpet", "trombone", "sax",
                  "flute", "woodwind", "harp", "vln", "vla", "vc", "tbn", "hrn", "clarinet", "timp", "tuba", "contrab"]
@@ -68,15 +68,26 @@ enum SessionOrganizer {
     /// only count when no instrument word matched, so "Verse Pad" stays a synth.
     static let sectionWords = ["hook", "verse", "chorus", "bridge", "prechorus", "intro", "outro", "backing", "dbl", "double"]
 
+    /// Match word starts for keywords of three or more characters. Short codes
+    /// require a whole word, a number or a studio suffix such as L, R or Dbl.
     static func category(name: String, type: TrackType) -> Category {
         let fields = name.components(separatedBy: " - ")
-        let last = fields.last ?? name
-        let label = fields.count >= 3 && last.prefixMatch(of: /\d+[ _-]+\p{L}{2}/) != nil ? last : name
-        let words = label.lowercased().split { !$0.isLetter && !$0.isNumber }.map { raw -> String in
-            let word = raw.hasPrefix("808") || raw == "303" ? raw : raw.drop(while: \.isNumber)
-            if word.hasPrefix("lead"), word.count > 4, word != "leads" { return String(word.dropFirst(4)) }
-            return String(word)
-        }.filter { !["tommy", "hatred", "breakdown", "breakup", "subtle", "telephone", "roommate", "rider"].contains($0) }
+        if fields.count >= 3, let last = fields.last, last.first?.isNumber == true,
+           let instrument = match(last, sections: false) { return instrument }
+        return match(name, sections: true) ?? (type == .drummer ? .drums : .other)
+    }
+
+    private static func match(_ name: String, sections: Bool) -> Category? {
+        func tokens(_ label: String) -> [String] {
+            label.lowercased().split { !$0.isLetter && !$0.isNumber }.map { raw -> String in
+                let word = raw.hasPrefix("808") || raw == "303" ? raw : raw.drop(while: \.isNumber)
+                if word.hasPrefix("lead"), word.count > 4, word != "leads" { return String(word.dropFirst(4)) }
+                return String(word)
+            }.filter { !["breakdown", "subtle", "telephone"].contains($0) }
+        }
+        let split = name.replacing(/([\p{Ll}\d])(\p{Lu})/) { "\($0.1) \($0.2)" }
+        let parts = tokens(split)
+        let words = split == name ? parts : parts + tokens(name)
         func matches(_ keywords: [String]) -> Bool {
             words.contains { word in
                 keywords.contains { key in
@@ -88,8 +99,7 @@ enum SessionOrganizer {
             }
         }
         let groups = Category.allCases.filter { matches($0.keywords) }
-        if groups.count > 1 && (name.contains(where: { "+&/".contains($0) }) || words.contains("and")) { return .other }
-        let phrases = words + zip(words, words.dropFirst()).map(+)
+        let phrases = words + zip(parts, parts.dropFirst()).map(+)
         func phrase(_ prefixes: String...) -> Bool {
             phrases.contains { word in prefixes.contains { word.hasPrefix($0) } }
         }
@@ -108,10 +118,10 @@ enum SessionOrganizer {
             }
             if instruments.count > 1 { return .other }
             if let instrument = instruments.first { return instrument }
+            if let sound = groups.first(where: { $0 == .synths || $0 == .fx }) { return sound }
         }
         if let group = groups.first { return group }
-        if matches(sectionWords) { return .vocals }
-        return type == .drummer ? .drums : .other
+        return sections && matches(sectionWords) ? .vocals : nil
     }
 
     /// The output and master tracks belong to no instrument group.
