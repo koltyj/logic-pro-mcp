@@ -257,10 +257,12 @@ Logic Pro does not expose a programmatic API. This server works within macOS pla
 - UI element paths may change between Logic Pro versions
 - Keyboard transport uses Logic's factory numeric keypad assignments for Play, Stop, and Pause. Keep these assignments when customizing key commands.
 - Some deep state (automation curves, region MIDI data) is not exposed via Accessibility
-- AX element labels are localized; built-in spellings cover English and Traditional Chinese (see [Localization](#localization))
+- AX element labels are localized; built-in spellings cover English and Traditional Chinese (see [Localization](#localization)). Commands that use Logic's menus (creating, deleting, renaming and coloring tracks, stacks, markers, new, save and close) need Logic in English
+- Deleting and duplicating refuse track stacks, because the tracks inside would go along
+- The playhead position includes division and tick only when Logic's display shows them
 - Plugin names come from the channel strip as displayed, so long names are truncated (e.g. `RX 10 Repa`), and inserts are only readable while the strip's insert area is visible
 - Plugin parameter control is limited to what's visible in the UI
-- Setting volume or pan needs the Mixer open in the main window (press X) and a track name no other track shares, so a write cannot land on the wrong strip
+- Setting volume or pan and reading or bypassing inserts need the Mixer open in the main window (press X) and a track name no other track shares, so a write cannot land on the wrong strip
 - Undo and redo use the Edit menu in English and Cmd+Z / Shift+Cmd+Z in other languages
 - Track color is write-only from Logic's side; see the notes under "What's supported"
 
@@ -281,15 +283,21 @@ logic_project("bounce", {
   overwrite: false,
   timeout_seconds: 600
 })
-→ {"path": "/Users/you/Music/Bounces/mix.wav", "bytes": 83361392}
+→ {"path": "/Users/you/Music/Bounces/mix.wav", "bytes": 83361392, "duration_seconds": 289.449, "sample_rate": 48000, "bit_depth": 24, "note": "..."}
 ```
 
 It writes exactly one PCM file (other destinations such as MP3 are switched off),
 bounces the range Logic would use (the cycle range when Cycle is on), and drives
 the dialog by role, identifier and value rather than by localized text. It sets Format
-to Interleaved where it knows the label (English and Traditional Chinese). In other
+to Interleaved in English. In other
 languages, set Format to Interleaved in the Bounce dialog once, because Split writes one
-file per channel. Without parameters, `bounce` just opens the dialog as before.
+file per channel.
+
+Logic writes to a temporary name first. The server moves it to yours only after checking
+that it is audio of the requested type, sample rate and bit depth, so a failed bounce never
+replaces an existing file. It can't compare the length with the project's bounce range, so
+check `duration_seconds`. If a bounce is cancelled or times out, the temporary file is
+deleted, or named in the error while Logic may still be writing it. Without parameters, `bounce` just opens the dialog as before.
 
 ### Localization
 
