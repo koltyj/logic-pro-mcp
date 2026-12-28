@@ -56,9 +56,46 @@ struct BounceRequest: Equatable, Sendable {
         return nil
     }
 
-    func publish(staged path: String) throws {
+    /// Check the finished file, then move it to the requested name. A file that is not the
+    /// requested audio throws `BounceError` and never touches an existing export.
+    @discardableResult
+    func publish(staged path: String) throws -> ExportedAudio {
+        let audio = try ExportedAudio(path: path)
+        if let problem = mismatch(with: audio) {
+            throw BounceError("Logic's file is not what was asked for: \(problem)")
+        }
         let flags = overwrite ? 0 : UInt32(RENAME_EXCL)
         guard renamex_np(path, outputPath, flags) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return audio
+    }
+
+    private static let stagedPrefix = "LogicProMCP-"
+
+    /// The same request under a unique name, so nothing is overwritten until it is checked.
+    func staged() -> BounceRequest {
+        var copy = self
+        copy.baseName = Self.stagedPrefix + UUID().uuidString
+        return copy
+    }
+
+    /// Files Logic wrote for this staged request. Empty for a name `staged()` did not make.
+    func stagedFiles(fileManager fm: FileManager = .default) -> [String] {
+        guard baseName.hasPrefix(Self.stagedPrefix),
+              UUID(uuidString: String(baseName.dropFirst(Self.stagedPrefix.count))) != nil else { return [] }
+        let names = (try? fm.contentsOfDirectory(atPath: directory)) ?? []
+        return names.filter { $0.hasPrefix(baseName) }.sorted().map { (directory as NSString).appendingPathComponent($0) }
+    }
+
+    /// Delete this staged request's files and describe what happened, or say why they stay.
+    func discardStaged(stillRendering: Bool, fileManager fm: FileManager = .default) -> String {
+        let files = stagedFiles(fileManager: fm)
+        if stillRendering {
+            let named = files.isEmpty ? outputPath : files.joined(separator: ", ")
+            return "Logic may still be rendering \(named). Cancel the bounce in Logic, then delete that file."
+        }
+        let kept = files.filter { (try? fm.removeItem(atPath: $0)) == nil }
+        if !kept.isEmpty { return "Could not delete the unfinished \(kept.joined(separator: ", "))." }
+        return files.isEmpty ? "No unfinished file was left behind." : "Deleted the unfinished file."
     }
 
     var outputPath: String {
@@ -193,19 +230,24 @@ enum AXBounce {
         }
         do {
             guard let projectPath = params["project_path"] else { throw BounceError("Missing project identity") }
-            let path = try await run(request, projectPath: projectPath)
+            let audio = try await run(request, projectPath: projectPath)
+            let path = request.outputPath
             let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
-            let json: [String: Any] = ["path": path, "bytes": size]
+            let json: [String: Any] = [
+                "path": path, "bytes": size, "duration_seconds": (audio.seconds * 1_000).rounded() / 1_000,
+                "sample_rate": Int(audio.sampleRate), "bit_depth": audio.bitDepth,
+                "note": "The length was not compared with the project's bounce range.",
+            ]
             let data = try JSONSerialization.data(withJSONObject: json, options: [.sortedKeys, .withoutEscapingSlashes])
             return .success(String(decoding: data, as: UTF8.self))
         } catch let error as BounceError {
-            return .error("Bounce failed: \(error.message)")
+            return .terminal("Bounce failed: \(error.message)")
         } catch {
             return .error("Bounce failed: \(error)")
         }
     }
 
-    static func run(_ request: BounceRequest, projectPath: String) async throws -> String {
+    static func run(_ request: BounceRequest, projectPath: String) async throws -> ExportedAudio {
         guard let pid = ProcessUtils.logicProPID() else { throw BounceError("Logic Pro is not running") }
         let app = AXHelpers.axApp(pid: pid)
         if let problem = request.preflight() {
@@ -219,6 +261,7 @@ enum AXBounce {
         }
         let okButton: AXUIElement
         do {
+            try requireProject(projectPath, app: app)
             try await configure(dialog: dialog, request: request)
             guard let button = defaultButton(of: dialog) else {
                 throw BounceError("cannot find the Bounce dialog's OK button")
@@ -235,32 +278,63 @@ enum AXBounce {
             if let remaining = bounceDialog(app), CFEqual(remaining, dialog) { cancelDialog(remaining) }
             throw BounceError("the save panel did not appear")
         }
+        let staged = request.staged()
+        var saved = false
         do {
-            var staged = request
-            staged.baseName = "LogicProMCP-" + UUID().uuidString
             try await choose(directory: staged.directory, in: panel)
             guard let nameField = AXHelpers.findDescendant(
                 of: panel, identifier: "saveAsNameTextField", maxDepth: 6
             ) else { throw BounceError("cannot find the file name field") }
-            guard AXHelpers.setAttribute(nameField, kAXValueAttribute, staged.baseName as CFString),
-                  AXHelpers.getValue(nameField) as? String == staged.baseName else {
-                throw BounceError("Could not confirm the export filename")
-            }
+            AXHelpers.setAttribute(nameField, kAXValueAttribute, staged.baseName as CFString)
+            guard await AXHelpers.poll(seconds: 2, {
+                AXHelpers.getValue(nameField) as? String == staged.baseName ? true : nil
+            }) != nil else { throw BounceError("Could not confirm the export filename") }
             guard let save = AXHelpers.findDescendant(of: panel, identifier: "OKButton", maxDepth: 6) else {
                 throw BounceError("cannot find the save panel's Bounce button")
             }
+            try requireProject(projectPath, app: app)
             guard AXHelpers.performAction(save, kAXPressAction) else { throw BounceError("Could not confirm Save") }
+            saved = true
             let path = try await waitForOutput(request: staged, app: app, projectPath: projectPath)
             do {
-                try request.publish(staged: path)
-            } catch {
+                return try request.publish(staged: path)
+            } catch let error as POSIXError {
+                saved = false  // a complete export is worth keeping
                 throw BounceError("Completed export at \(path), but could not publish to \(request.outputPath): \(error.localizedDescription)")
             }
-            return request.outputPath
         } catch {
-            cancel(panel)
-            throw error
+            guard saved else {
+                cancel(panel)
+                throw error
+            }
+            let reason = (error as? BounceError)?.message ?? (error is CancellationError ? "cancelled" : "\(error)")
+            throw BounceError("\(reason). " + staged.discardStaged(
+                stillRendering: isRendering(staged, app: app, projectPath: projectPath)
+            ))
         }
+    }
+
+    /// Refuse to go on when Logic's front project is not the one the bounce was asked for.
+    static func requireProject(_ path: String, app: AXUIElement) throws {
+        if let main = AXLogicProElements.mainWindow() {
+            if AXLogicProElements.documentURL(of: main)?.path == path { return }
+        } else {
+            // With a dialog in front Logic may name no main window. One open project is still certain.
+            let windows: [AXUIElement] = AXHelpers.getAttribute(app, kAXWindowsAttribute) ?? []
+            let open = Set(windows.compactMap { AXLogicProElements.documentURL(of: $0)?.path })
+            if open == [path] { return }
+        }
+        throw BounceError("could not confirm that \(path) is still Logic's front project, so nothing was bounced")
+    }
+
+    /// Whether Logic may still be writing the staged file: its progress window is up, or the file is growing.
+    private static func isRendering(_ staged: BounceRequest, app: AXUIElement, projectPath: String) -> Bool {
+        func sizes() -> [NSNumber?] {
+            staged.stagedFiles().map { (try? FileManager.default.attributesOfItem(atPath: $0))?[.size] as? NSNumber }
+        }
+        let before = sizes()
+        usleep(500_000)
+        return before != sizes() || !projectWindowRestored(app, projectPath: projectPath)
     }
 
     // MARK: - Dialog
@@ -390,8 +464,10 @@ enum AXBounce {
         }) else {
             throw BounceError("the Go To Folder sheet did not open")
         }
-        guard AXHelpers.setAttribute(field, kAXValueAttribute, directory as CFString),
-              AXHelpers.getValue(field) as? String == directory else { throw BounceError("Could not confirm the destination folder") }
+        AXHelpers.setAttribute(field, kAXValueAttribute, directory as CFString)
+        guard await AXHelpers.poll(seconds: 2, {
+            AXHelpers.getValue(field) as? String == directory ? true : nil
+        }) != nil else { throw BounceError("Could not confirm the destination folder") }
         try await Task.sleep(for: .milliseconds(300))
         try postKeyToFrontmost(36, flags: []) // Return
         let closed = await AXHelpers.poll(seconds: 3) {
@@ -441,8 +517,7 @@ enum AXBounce {
                 return path
             }
         }
-        let written = ((try? FileManager.default.contentsOfDirectory(atPath: request.directory)) ?? [])
-            .filter { $0.hasPrefix(request.baseName) }.sorted()
+        let written = request.stagedFiles().map { ($0 as NSString).lastPathComponent }
         let found = written.isEmpty ? "" : ". Logic wrote \(written.joined(separator: ", ")); "
             + "if that is one file per channel, set Format to Interleaved in the Bounce dialog"
         throw BounceError("timed out after \(Int(request.timeoutSeconds))s waiting for \(request.outputPath)\(found)")

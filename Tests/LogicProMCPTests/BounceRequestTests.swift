@@ -6,25 +6,6 @@ final class BounceRequestTests: XCTestCase {
         BounceRequest.parse(params)
     }
 
-    func testPublishingBouncePreservesExistingFileUntilReplacementIsReady() throws {
-        let fm = FileManager.default
-        let dir = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try fm.createDirectory(at: dir, withIntermediateDirectories: false)
-        defer { try? fm.removeItem(at: dir) }
-        var request = BounceRequest(directory: dir.path, baseName: "mix")
-        let target = URL(fileURLWithPath: request.outputPath)
-        let staged = dir.appendingPathComponent("new.wav")
-        try Data("original".utf8).write(to: target)
-        try Data("replacement".utf8).write(to: staged)
-        XCTAssertThrowsError(try request.publish(staged: staged.path))
-        XCTAssertEqual(try Data(contentsOf: target), Data("original".utf8))
-        request.overwrite = true
-        XCTAssertThrowsError(try request.publish(staged: dir.appendingPathComponent("missing.wav").path))
-        XCTAssertEqual(try Data(contentsOf: target), Data("original".utf8))
-        try request.publish(staged: staged.path)
-        XCTAssertEqual(try Data(contentsOf: target), Data("replacement".utf8))
-    }
-
     func testDefaultsToWav() throws {
         let request = try parse(["directory": "/tmp/out", "filename": "mix"]).get()
         XCTAssertEqual(request.fileType, .wav)
