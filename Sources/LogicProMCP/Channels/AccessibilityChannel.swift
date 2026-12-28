@@ -41,7 +41,7 @@ actor AccessibilityChannel: Channel {
             }
         }
         if ProjectWindow.target == nil,
-           ["track.rename", "track.set_color", "track.create_stack", "track.close_stacks"].contains(operation) {
+           ["track.rename", "track.set_color", "track.create_stack", "track.close_stacks", "track.flatten_stack"].contains(operation) {
             let original: ProjectWindow
             do { original = try await ProjectWindow.checked() }
             catch { return .error(error.rawValue) }
@@ -690,7 +690,7 @@ actor AccessibilityChannel: Channel {
     private enum MixerMatch {
         case closed
         case mismatched
-        /// One strip per track, nil where more than one strip could be the track's.
+        /// One strip per track, nil where no strip, or more than one, could be the track's.
         case matched(area: AXUIElement, strips: [AXUIElement?])
 
         func advice(for indices: [Int]) -> String {
@@ -702,8 +702,8 @@ actor AccessibilityChannel: Channel {
             case .matched(_, let strips):
                 let unclear = indices.filter { strips[$0] == nil }
                 return unclear.isEmpty ? "Try again."
-                    : "The Mixer has more than one strip that could belong to track \(unclear.map(String.init).joined(separator: ", ")). "
-                        + "Give the tracks and buses different names and try again."
+                    : "The server cannot tell which Mixer strip belongs to track \(unclear.map(String.init).joined(separator: ", ")). "
+                        + "Unhide hidden tracks, give tracks and buses different names, and try again."
             }
         }
     }
@@ -716,7 +716,10 @@ actor AccessibilityChannel: Channel {
         // but its name field's value is always the track name.
         let stripNames = strips.map { AXLogicProElements.stripName($0) ?? "" }
         let stackRows = Set(rows.indices.filter { AXValueExtractors.stackState(rows[$0]) == true })
-        guard let found = SessionOrganizer.mixerStrips(stripNames: stripNames, trackNames: trackNames, stackRows: stackRows) else {
+        let stackStrips = stackRows.isEmpty ? [] : Set(strips.indices.filter { AXLogicProElements.isStackStrip(strips[$0]) })
+        guard let found = SessionOrganizer.mixerStrips(
+            stripNames: stripNames, stackStrips: stackStrips, trackNames: trackNames, stackRows: stackRows
+        ) else {
             return .mismatched
         }
         return .matched(area: mixer, strips: found.map { $0.map { strips[$0] } })
@@ -776,10 +779,12 @@ actor AccessibilityChannel: Channel {
         let found = MenuLookup.find({ AXLogicProElements.menuItem(path: path) }, isEnabled: {
             (AXHelpers.getAttribute($0, kAXEnabledAttribute) as Bool?) != false
         }, refresh: {
-            guard let menu = AXLogicProElements.menuItem(path: Array(path.prefix(1))) else { return }
-            AXHelpers.performAction(menu, kAXPressAction)
+            // Without the opened menu itself there is no way to close it again.
+            guard let title = AXLogicProElements.menuItem(path: Array(path.prefix(1))),
+                  let menu = AXHelpers.getChildren(title).first else { return }
+            AXHelpers.performAction(title, kAXPressAction)
             usleep(200_000)
-            AXHelpers.getChildren(menu).first.map { _ = AXHelpers.performAction($0, kAXCancelAction) }
+            AXHelpers.performAction(menu, kAXCancelAction)
             usleep(200_000)
         })
         switch found {
@@ -864,7 +869,8 @@ actor AccessibilityChannel: Channel {
         case .failure(let failure): return .error(failure.message)
         }
         guard let project = ProjectWindow.target?.project else { return .error("No project to color") }
-        if UndoLog.window(of: project) == nil, await pressMenu(UndoLog.menuPath) == nil {
+        let isNewLog = UndoLog.window(of: project) == nil
+        if isNewLog, await pressMenu(UndoLog.menuPath) == nil {
             openedUndoLog = await AXHelpers.poll(seconds: 2) { UndoLog.window(of: project) }
         }
         if Self.colorPalette() == nil {
@@ -895,28 +901,42 @@ actor AccessibilityChannel: Channel {
             return .error("Could not bring Logic Pro to the front to use the color palette")
         }
         func log() -> UndoLog? { UndoLog.window(of: project).flatMap(UndoLog.read) }
-        let before = log()
-        var after = before
+        var before = log()
+        if isNewLog {
+            // A window that just opened can still be filling its list.
+            var previous = before
+            before = await AXHelpers.poll(seconds: 2) { () -> UndoLog? in
+                let now = log()
+                defer { previous = now }
+                return now != nil && now == previous ? now : nil
+            }
+        }
+        var change: UndoLog.Change?
+        var repeatBlocked = false
         // Logic 13's swatches ignore AXPress, so this is a real click. A click that changes nothing
         // is repeated once, so a lost click is not mistaken for a color the tracks already had.
         for attempt in 0..<2 {
-            // After the first click the answer below says what is known, so a repeat that cannot run just stops.
             if let failure = await ProjectWindow.writeError() {
+                // After the first click the answer below says what is known.
                 if attempt > 0 { break }
                 return .error(failure)
             }
             AXHelpers.performAction(palette, kAXRaiseAction)
             guard Self.isInWindow(palette, at: center), Self.click(at: center) else {
-                if attempt > 0 { break }
+                if attempt > 0 {
+                    repeatBlocked = true
+                    break
+                }
                 return .error("Could not click Color \(color): another window is covering Logic's palette. Nothing was changed.")
             }
-            after = await AXHelpers.poll(seconds: 1) { () -> UndoLog? in
-                let now = log()
-                return now != nil && now != before ? now : nil
-            } ?? log()
-            if before == nil || after != before { break }
+            change = await AXHelpers.poll(seconds: 1) { () -> UndoLog.Change? in
+                guard let before, let now = log(), case .recorded = UndoLog.change(from: before, to: now) else { return nil }
+                return .recorded
+            }
+            if change == nil, let before, let now = log() { change = UndoLog.change(from: before, to: now) }
+            guard case .nothing? = change else { break }
         }
-        let result = TrackColorResult(tracks: rows, color: color, before: before, after: after)
+        let result = TrackColorResult(tracks: rows, color: color, change: change, repeatBlocked: repeatBlocked)
         if result.changed == true { return encodeResult(result) }
         if let failure = await ProjectWindow.writeError() {
             return .error("\(failure) Color \(color) may already have been applied to tracks \(rows) in the original project.")
@@ -935,11 +955,8 @@ actor AccessibilityChannel: Channel {
     }
 
     private static func isInWindow(_ window: AXUIElement, at point: CGPoint) -> Bool {
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(
-            AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit
-        ) == .success, let hit, let owner: AXUIElement = AXHelpers.getAttribute(hit, kAXWindowAttribute) else { return false }
-        return CFEqual(owner, window)
+        let owner: AXUIElement? = AXHelpers.element(at: point).flatMap { AXHelpers.getAttribute($0, kAXWindowAttribute) }
+        return owner.map { CFEqual($0, window) } ?? false
     }
 
     private static func actions(_ element: AXUIElement) -> [String] {
@@ -978,11 +995,9 @@ actor AccessibilityChannel: Channel {
     /// A real left click, then the pointer goes back where it was. Refuses when another app's
     /// window, such as a macOS permission prompt, is at that spot.
     private static func click(at point: CGPoint) -> Bool {
-        var hit: AXUIElement?
         var owner: pid_t = 0
-        guard AXUIElementCopyElementAtPosition(
-            AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit
-        ) == .success, let hit, AXUIElementGetPid(hit, &owner) == .success, owner == ProcessUtils.logicProPID() else {
+        guard let hit = AXHelpers.element(at: point), AXUIElementGetPid(hit, &owner) == .success,
+              owner == ProcessUtils.logicProPID() else {
             return false
         }
         let source = CGEventSource(stateID: .hidSystemState)
@@ -1044,8 +1059,32 @@ actor AccessibilityChannel: Channel {
         return encodeResult(StackResult(stackIndex: stackIndex, kind: kindLabel, tracks: rows, name: params["name"]))
     }
 
-    /// See `ChannelStripReader.stackKind`. Menu state was not a usable signal: it depended on
-    /// the selection route.
+    private static func unknownStackKind(_ index: Int) -> String {
+        "Could not tell whether stack \(index) is a folder or a summing stack, so nothing was changed. Flattening a summing "
+            + "stack deletes its channel strip and plug-ins. Show Volume and Pan in the track headers "
+            + "(Track > Configure Track Header), keep the Mixer open, and try again."
+    }
+
+    /// The stack's kind from its own track header, never from a Mixer strip matched to it. Menu state
+    /// was not a usable signal: it depended on the selection route.
+    private static func stackKind(at index: Int, in rows: [AXSnapshot]) -> StackKind? {
+        guard rows.indices.contains(index), AXValueExtractors.stackState(rows[index]) == true else { return nil }
+        let others = rows.indices.filter { $0 != index }.map { StackKind.Row(rows[$0]) }
+        if let kind = StackKind.of(StackKind.Row(rows[index]), among: others) { return kind }
+        guard let mixer = AXLogicProElements.getMixerArea(in: ProjectWindow.trackWindow) else { return nil }
+        let strips = AXHelpers.getChildren(mixer).map { AXSnapshot.read($0, depth: AXLogicProElements.stripDepth) }
+        func isStack(_ strip: AXSnapshot) -> Bool {
+            strip.children.contains { $0.role == kAXButtonRole && AXLabels.trackStack.matches($0.description) }
+        }
+        let stacks = strips.filter(isStack)
+        guard strips.allSatisfy(\.isComplete) else { return nil }
+        return StackKind.ifEveryStackIsAFolder(
+            stackCount: rows.filter { AXValueExtractors.stackState($0) == true }.count,
+            stackStrips: stacks.map(ChannelStripReader.live.stackKind),
+            otherStripsShowPan: strips.contains { !isStack($0) && ChannelStripReader.live.stackKind(of: $0) == .summing }
+        )
+    }
+
     private func getStackKind(params: [String: String]) -> ChannelResult {
         guard let index = params["index"].flatMap(Int.init) else {
             return .error("Missing or invalid 'index' parameter")
@@ -1054,15 +1093,7 @@ actor AccessibilityChannel: Channel {
         guard rows.indices.contains(index), AXValueExtractors.stackState(rows[index]) == true else {
             return .error("Track \(index) is not a track stack")
         }
-        let mixer = Self.matchMixer(rows)
-        guard case .matched(_, let strips) = mixer, let element = strips[index] else {
-            return .error("Could not find the Mixer strip of stack \(index), so its type is unknown. \(mixer.advice(for: [index]))")
-        }
-        let strip = AXSnapshot.read(element, depth: AXLogicProElements.stripDepth)
-        let hasPan = strip.descendants(role: kAXSliderRole).contains { AXLabels.pan.matches($0.description) }
-        guard let kind = hasPan ? .summing : ChannelStripReader.live.stackKind(of: strip) else {
-            return .error("Could not read all of stack \(index)'s channel strip, so its type is unknown. Nothing was changed.")
-        }
+        guard let kind = Self.stackKind(at: index, in: rows) else { return .error(Self.unknownStackKind(index)) }
         return .success("{\"index\":\(index),\"kind\":\"\(kind.rawValue)\"}")
     }
 
@@ -1134,6 +1165,22 @@ actor AccessibilityChannel: Channel {
         if let failure = await selectTracks([index]) {
             return .error(failure)
         }
+        // The last look before a change that can delete plug-ins: this stack, still the only one selected.
+        let kind: StackKind?
+        switch Self.bounded({ () -> Result<StackKind?, AXFailure> in
+            guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(Self.noTrackList)) }
+            let selected = rows.indices.filter { AXValueExtractors.rowSelection(rows[$0].element) == true }
+            guard selected == [index] else { return .failure(AXFailure("The selection changed, so stack \(index) was not flattened")) }
+            return .success(Self.stackKind(at: index, in: rows))
+        }) {
+        case .success(let found): kind = found
+        case .failure(let failure): return .error(failure.message)
+        }
+        switch kind {
+        case .folder: break
+        case .summing: return .error("Track \(index) is a summing stack. Flattening it deletes its channel strip and plug-ins, so nothing was changed.")
+        case nil: return .error(Self.unknownStackKind(index))
+        }
         if let failure = await pressMenu(["Track", "Flatten Stack"]) {
             return .error(failure.message)
         }
@@ -1199,11 +1246,7 @@ actor AccessibilityChannel: Channel {
 
     /// True when the element under `point` is `element` or one of its children.
     private static func isOnTop(_ element: AXUIElement, at point: CGPoint) -> Bool {
-        var hit: AXUIElement?
-        guard AXUIElementCopyElementAtPosition(
-            AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit
-        ) == .success else { return false }
-        var current = hit
+        var current = AXHelpers.element(at: point)
         for _ in 0..<6 {
             guard let node = current else { return false }
             if CFEqual(node, element) { return true }
@@ -1224,8 +1267,9 @@ actor AccessibilityChannel: Channel {
             return .error("Missing 'index' or 'name' parameter")
         }
         guard let oldName = Self.trackName(at: index) else {
-            // Selecting says which tracks there are when this one does not exist.
-            return .error(await selectTracks([index]) ?? "Could not read the name of track \(index)")
+            guard let rows = AXLogicProElements.trackRows(in: ProjectWindow.trackWindow) else { return .error(Self.noTrackList) }
+            return .error(rows.indices.contains(index)
+                ? "Could not read the name of track \(index)" : "Track at index \(index) not found (\(rows.count) tracks)")
         }
         if oldName != name {
             let failure = await TrackRename.run(track: index, from: oldName, to: name) {

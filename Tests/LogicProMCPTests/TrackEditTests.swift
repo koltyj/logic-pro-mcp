@@ -3,36 +3,62 @@ import XCTest
 
 /// Rules measured in Logic 13 for coloring and renaming tracks.
 final class TrackEditTests: XCTestCase {
-    private func log(_ rows: [String], count: Int = 100, current: [Int] = [99]) -> UndoLog {
-        UndoLog(count: count, current: current, lastRows: rows)
-    }
-
     // MARK: Colors
 
-    /// A second color leaves the menu title "Undo Change Track Color" as it was, so only a new row counts.
-    func testAColorCountsOnlyWhenTheHistoryGainsARow() {
-        let first = log(["98|Renaming|11:52:29", "99|Change Track Color|12:13:20"], count: 99, current: [98])
-        let second = log(["99|Change Track Color|12:13:20", "100|Change Track Color|12:13:39"], count: 100)
-        XCTAssertEqual(TrackColorResult(tracks: [3], color: 5, before: first, after: second).changed, true)
-        let same = TrackColorResult(tracks: [3], color: 5, before: first, after: first)
-        XCTAssertEqual(same.changed, false)
-        XCTAssertEqual(same.note?.contains("already"), true)
+    private func step(_ name: String, _ second: Int) -> UndoLog.Step { [name, "Dec 28, 2026", "12:14:\(second)"] }
+    private func color(_ second: Int) -> UndoLog.Step { step(UndoLog.colorStep, second) }
+
+    /// What the server sees of a history: only the steps near the current one.
+    private func log(_ steps: [UndoLog.Step], current: Int? = nil) -> UndoLog {
+        let current = current ?? steps.count - 1
+        let near = UndoLog.nearby(current, count: steps.count)
+        return UndoLog(count: steps.count, current: current, steps: Dictionary(uniqueKeysWithValues: near.map { ($0, steps[$0]) }))
     }
 
-    /// Logic keeps 100 rows and drops the oldest, so a full list does not get longer.
-    func testAColorIsSeenWhenTheHistoryIsFull() {
-        let before = log(["99|Change Track Color|12:13:39", "100|Change Track Color|12:13:47"])
-        let after = log(["99|Change Track Color|12:13:47", "100|Change Track Color|12:14:10"])
-        XCTAssertEqual(TrackColorResult(tracks: [3], color: 5, before: before, after: after).changed, true)
+    private func changed(_ before: UndoLog?, _ after: UndoLog?) -> Bool? {
+        let change = before.flatMap { before in after.map { UndoLog.change(from: before, to: $0) } }
+        return TrackColorResult(tracks: [3], color: 5, change: change).changed
+    }
+
+    func testAColorCountsWhenTheHistoryGainsItsStep() {
+        let start = [step("Create Track", 1), step("Renaming", 2)]
+        XCTAssertEqual(changed(log(start), log(start + [color(3)])), true)
+        XCTAssertEqual(changed(log(start + [color(3)]), log(start + [color(3), color(4)])), true,
+                       "the menu title reads the same after a second color")
+        XCTAssertEqual(changed(log(start + [color(3)]), log(start + [color(3)])), false)
+    }
+
+    /// A freshly opened project has no history, and its first color was never confirmed.
+    func testTheFirstColorOfAProjectCounts() {
+        XCTAssertEqual(changed(.empty, log([color(1)])), true)
+        XCTAssertNil(changed(.empty, log((1...9).map(color))), "a list that was still loading is not nine new steps")
+    }
+
+    /// Any difference used to count as proof.
+    func testAnotherEditIsNotProofOfAColor() {
+        let start = [step("Create Track", 1), color(2), color(3)]
+        XCTAssertNil(changed(log(start), log(start + [step("Renaming", 4)])))
+        XCTAssertNil(changed(log(start), log(start + [color(4), step("Renaming", 5)])), "the color is not the current step")
+        XCTAssertNil(changed(log(start), log(start, current: 1)), "an undo that lands on an older color")
+        XCTAssertNil(changed(log(start, current: 1), log(start, current: 2)), "a redo of an older color")
+        XCTAssertEqual(changed(log(start, current: 1), log([start[0], start[1], color(9)])), true, "a new color after an undo")
+        XCTAssertEqual(changed(log(start), log(start + [step("Renaming", 4), color(5)])), true)
+    }
+
+    /// Logic keeps 100 steps and drops the oldest, so a full list does not get longer.
+    func testAColorCountsWhenTheHistoryIsFull() {
+        let full = (0..<100).map { step($0 % 3 == 0 ? UndoLog.colorStep : "Renaming", $0) }
+        XCTAssertEqual(changed(log(full), log(full.dropFirst() + [color(200)])), true)
+        XCTAssertNil(changed(log(full), log(full.dropFirst() + [step("Renaming", 200)])))
+        XCTAssertNil(changed(log(full), log((300..<400).map(color))), "another list, not this one moved up")
     }
 
     func testAColorIsNotConfirmedWithoutAHistory() {
-        let rows = log(["1|Create Track|10:14:23"], count: 1, current: [0])
-        for (before, after) in [(nil, rows), (rows, nil), (nil, nil)] as [(UndoLog?, UndoLog?)] {
-            let result = TrackColorResult(tracks: [3], color: 5, before: before, after: after)
-            XCTAssertNil(result.changed)
-            XCTAssertEqual(result.note?.contains("not confirmed"), true)
-        }
+        XCTAssertNil(changed(nil, log([color(1)])))
+        XCTAssertNil(changed(log([color(1)]), nil))
+        let blocked = TrackColorResult(tracks: [3], color: 5, change: .nothing, repeatBlocked: true)
+        XCTAssertNil(blocked.changed)
+        XCTAssertEqual(blocked.note?.contains("another window"), true)
     }
 
     // MARK: Renames

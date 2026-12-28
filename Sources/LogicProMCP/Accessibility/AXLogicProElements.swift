@@ -242,6 +242,20 @@ enum AXLogicProElements {
         case notOurs
     }
 
+    /// The project's own windows among those `isWanted` picks. Two open projects can share a name.
+    static func windows(
+        of project: ProjectIdentity, among windows: [AXUIElement], where isWanted: (AXUIElement) -> Bool
+    ) -> [AXUIElement] {
+        windows.filter { window in
+            guard isWanted(window) else { return false }
+            let others = windows.filter { !CFEqual($0, window) && isProjectWindow($0) }
+            return project.owns(
+                title: AXHelpers.getTitle(window), document: documentURL(of: window),
+                otherDocuments: others.map(documentURL)
+            )
+        }
+    }
+
     /// The Marker List of `project`. Its title is localized, so `previous`, the windows open
     /// before the list was requested, also lets a new window with a table count as one.
     static func markerList(of project: ProjectIdentity, openedAfter previous: [AXUIElement]? = nil) -> MarkerListLookup {
@@ -254,13 +268,7 @@ enum AXLogicProElements {
             guard let previous, !previous.contains(where: { CFEqual($0, window) }) else { return false }
             return AXHelpers.findDescendant(of: window, role: kAXTableRole, maxDepth: 6) != nil
         }
-        let owned = lists.filter { list in
-            let others = windows.filter { !CFEqual($0, list) && isProjectWindow($0) }
-            return project.owns(
-                title: AXHelpers.getTitle(list), document: documentURL(of: list),
-                otherDocuments: others.map(documentURL)
-            )
-        }
+        let owned = Self.windows(of: project, among: windows) { window in lists.contains { CFEqual($0, window) } }
         if owned.count == 1 { return .found(owned[0]) }
         return lists.isEmpty ? .none : .notOurs
     }
@@ -334,6 +342,13 @@ enum AXLogicProElements {
     static func stripName(_ strip: AXUIElement) -> String? {
         AXHelpers.findChild(of: strip, role: kAXTextFieldRole)
             .flatMap { AXHelpers.getValue($0) as? String }
+    }
+
+    /// Whether a strip belongs to a track stack: only those carry this button (measured on Logic 13).
+    static func isStackStrip(_ strip: AXUIElement) -> Bool {
+        AXHelpers.getChildren(strip).contains {
+            AXLabels.trackStack.matches(AXHelpers.getDescription($0)) && AXHelpers.getRole($0) == kAXButtonRole
+        }
     }
 
     /// Find a control inside a channel strip by its AXDescription.

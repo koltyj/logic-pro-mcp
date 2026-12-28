@@ -6,10 +6,6 @@ struct ChannelStripReader<Element> {
     let role: (Element) -> Reading<String>
     let label: (Element) -> Reading<String>
 
-    enum StackKind: String {
-        case folder, summing
-    }
-
     /// A summing stack has its own audio channel strip, with a pan control among the strip's
     /// children; a folder stack's strip has only level controls (measured on Logic 13).
     /// Nil when that cannot be settled. Flattening a summing stack deletes its plug-ins, so

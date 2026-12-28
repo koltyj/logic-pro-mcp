@@ -226,6 +226,8 @@ actor ChannelRouter {
         let needsWindow = operation == "nav.get_markers" || !operation.contains(".get_")
         if needsWindow, chain.contains(where: \.usesLogicUI), !operation.hasPrefix("dialog."),
            operation != "plugin.list", operation != "project.bounce_export",
+           // Closing the server's own windows also forgets them, so an open dialog must not skip it.
+           operation != "track.close_color_windows",
            let block = dialogBlocker?() {
             switch block {
             case .dialog(let reason): return .error(reason)

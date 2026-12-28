@@ -27,7 +27,7 @@
 ### Fixed
 
 - `logic_organize` recognizes more studio abbreviations and keeps distinct bounce names. It checks the project before each write, and refuses index overrides while stacks are open. On failure it lists completed and skipped steps and reports the visible tracks when available.
-- Every color lands. Logic applied only the first color of a run, while `logic_organize` and `set_color` reported all of them as accepted, because the menu title they checked was already there from the first one. A color now counts as applied only when Logic's Undo History gains an entry. Otherwise the answer says that Logic recorded no change, or that it can't be confirmed. The server opens the Undo History and Color windows while it colors and closes the ones it opened, which also makes the stack step much faster.
+- Every color lands. Logic applied only the first color of a run, while `logic_organize` and `set_color` reported all of them as accepted, because the menu title they checked was already there from the first one. A color now counts as applied only when Logic's Undo History gains a new color entry. Otherwise the answer says that Logic recorded no change, or that it can't be confirmed. The server opens the Undo History and Color windows while it colors and closes the ones it opened, which also makes the stack step much faster.
 - Renaming no longer fails at random, which used to stop most `logic_organize` runs partway and leave new stacks unnamed. The server typed into whichever name field had keyboard focus, and did not find Rename Track while Logic still showed "Rename 2 Tracks" for an earlier selection.
 - A bus without a track no longer makes every track unselectable when the output track is shown. If the Mixer's strips can't be matched to the tracks, the error says so.
 - If the project changes while a stack is being created, its dialog is closed. The report says when a color, name or stack may already have been applied.
@@ -38,7 +38,7 @@
 - `logic://transport/state` reads play, record, tempo and position from Logic 13's Control Bar.
 - Creating, duplicating and deleting tracks brings Logic to the front first, because Logic disables those menu commands in the background.
 - Undo and redo fall back to Cmd+Z and Shift+Cmd+Z when Logic's Edit menu is not in English. In English they are confirmed from the Edit menu.
-- flatten_stack, stack_add and stack_remove refuse a stack whose channel strip can't be fully read. A failed read used to count as a folder stack, which could delete a summing stack's plug-ins.
+- flatten_stack, stack_add and stack_remove work only on a stack that is proven to be a folder stack, because flattening a summing stack deletes its plug-ins. The proof comes from the stack's own track header and is checked again right before flattening. If the headers hide Volume or Pan, the commands say so and change nothing.
 - `logic://mixer` names strips by their name field. In a large project Logic described some strips with numbers, so 17 of 63 had wrong names, and set_master_volume could not find the master.
 - Closing stacks, mute, solo and arm work on tracks scrolled out of view. The server used to click where the track would have been. No click is sent when another app's window, such as a macOS permission prompt, is at that spot.
 - stack_add and stack_remove work on the last stack in the project.

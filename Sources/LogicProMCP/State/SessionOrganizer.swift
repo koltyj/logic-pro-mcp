@@ -276,39 +276,41 @@ enum SessionOrganizer {
     }
 
     /// The Mixer strip of each track, or nil when the strips do not follow the track list at all.
-    /// A track's entry is nil when more than one strip could be its own.
-    /// The Mixer lists strips in track order, with strips that have no track, such as a bus, among
-    /// or after them. A stack's strip keeps its old name after the stack is renamed (measured on
-    /// Logic 13), so for a stack the strip right after the previous track's counts.
-    static func mixerStrips(stripNames: [String], trackNames: [String], stackRows: Set<Int> = []) -> [Int?]? {
+    /// A track's entry is nil when no strip, or more than one, could be its own.
+    /// The Mixer lists strips in track order, with strips that have no track, such as a bus or a VCA,
+    /// among or after them. A stack's strip can keep its old name after the stack is renamed, and
+    /// flattening a stack leaves a strip with its name behind (both measured on Logic 13), so a stack
+    /// is matched to the strips that carry Logic's track stack button. Names decide only when no
+    /// strip shows that button.
+    static func mixerStrips(
+        stripNames: [String], stackStrips: Set<Int> = [], trackNames: [String], stackRows: Set<Int> = []
+    ) -> [Int?]? {
         guard !trackNames.isEmpty else { return nil }
         func matches(_ row: Int, _ strip: Int) -> Bool {
-            stackRows.contains(row) || stripNames[strip] == trackNames[row]
+            if stackRows.contains(row), !stackStrips.isEmpty { return stackStrips.contains(strip) }
+            return stripNames[strip] == trackNames[row] && !stackStrips.contains(strip)
+        }
+        // A stack without any strip of its own must not hide the strips of the other tracks.
+        let rows = trackNames.indices.filter { row in
+            !stackRows.contains(row) || stripNames.indices.contains { matches(row, $0) }
         }
         // The first and the last strip each track can have. If they agree, there is only one.
-        var first: [Int] = [], last: [Int] = []
+        var first: [Int: Int] = [:], last: [Int: Int] = [:]
         var strip = 0
-        for row in trackNames.indices {
+        for row in rows {
             while strip < stripNames.count, !matches(row, strip) { strip += 1 }
             guard strip < stripNames.count else { return nil }
-            first.append(strip)
+            first[row] = strip
             strip += 1
         }
         strip = stripNames.count - 1
-        for row in trackNames.indices.reversed() {
+        for row in rows.reversed() {
             while strip >= 0, !matches(row, strip) { strip -= 1 }
             guard strip >= 0 else { return nil }
-            last.insert(strip, at: 0)
+            last[row] = strip
             strip -= 1
         }
-        var strips: [Int?] = []
-        for row in trackNames.indices {
-            let previous = row == 0 ? -1 : strips[row - 1]
-            let followsPrevious = previous.map { first[row] == $0 + 1 } ?? false
-            let isKnown = first[row] == last[row] || (stackRows.contains(row) && followsPrevious)
-            strips.append(isKnown ? first[row] : nil)
-        }
-        return strips
+        return trackNames.indices.map { first[$0] == last[$0] ? first[$0] : nil }
     }
 
     /// Track numbers inside each closed stack, keyed by the stack's own number:

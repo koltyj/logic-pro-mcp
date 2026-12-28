@@ -41,6 +41,17 @@ final class DialogRoutingTests: XCTestCase {
         }
     }
 
+    /// Skipped behind a dialog, the server kept thinking it had opened the color windows, and could
+    /// later close one the user had opened.
+    func testAnOpenDialogDoesNotKeepTheColorWindowsOpen() async {
+        let router = ChannelRouter(dialogBlocker: { .dialog("Save changes?") })
+        let channel = CapturingChannel(id: .accessibility)
+        await router.register(channel)
+        _ = await router.route(operation: "track.close_color_windows")
+        let closed = await channel.lastCall
+        XCTAssertNotNil(closed)
+    }
+
     func testAnOpenDialogStillBlocksCommandsWithAMIDIFallback() async {
         let router = ChannelRouter(dialogBlocker: { .dialog("Save changes?") })
         let midi = CapturingChannel(id: .coreMIDI)

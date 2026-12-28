@@ -331,30 +331,59 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertNil(strips(["Beat", "Hook 1"]))
         XCTAssertNil(strips(["Reverb", "Hook 1", "Beat"]), "strips in another order name other tracks")
         XCTAssertNil(SessionOrganizer.mixerStrips(stripNames: [], trackNames: []))
-        // After organize renamed a new stack to "Vocals", its strip still read "Sub 1".
-        let afterStack = ["Beat", "Vocals", "Reverb"]
-        XCTAssertEqual(SessionOrganizer.mixerStrips(
-            stripNames: ["Beat", "Sub 1", "Reverb", "Stereo Out"], trackNames: afterStack, stackRows: [1]), [0, 1, 2])
-        XCTAssertEqual(SessionOrganizer.mixerStrips(
-            stripNames: ["Beat", "Sub 1", "Stereo Out", "Master"], trackNames: ["Beat", "Vocals"], stackRows: [1]), [0, 1],
-            "a stack at the end is the strip after the last track, not the output")
-        XCTAssertNil(SessionOrganizer.mixerStrips(
-            stripNames: ["Beat", "Sub 1", "Delay"], trackNames: afterStack, stackRows: [1]),
-            "only stack rows may differ")
+    }
+
+    /// Strips are listed as (name, whether it has Logic's track stack button).
+    private func strips(_ strips: [(String, Bool)], for tracks: [(String, Bool)]) -> [Int?]? {
+        SessionOrganizer.mixerStrips(
+            stripNames: strips.map(\.0), stackStrips: Set(strips.indices.filter { strips[$0].1 }),
+            trackNames: tracks.map(\.0), stackRows: Set(tracks.indices.filter { tracks[$0].1 })
+        )
+    }
+
+    /// A stack was matched to whatever strip came next. Flattening then trusted a VCA's strip to say
+    /// what the stack was, which could delete a summing stack's plug-ins.
+    func testAStackIsNeverMatchedToTheStripThatHappensToComeNext() {
+        let tracks = [("Kick", false), ("Vocals", true), ("Bass", false)]
+        XCTAssertEqual(strips([("Kick", false), ("VCA 1", false), ("Sub 1", true), ("Bass", false), ("Stereo Out", false)],
+                              for: tracks), [0, 2, 3])
+        XCTAssertEqual(strips([("Kick", false), ("VCA 1", false), ("Sub 1", false), ("Bass", false), ("Stereo Out", false)],
+                              for: tracks), [0, nil, 3], "no strip shows a stack button, and none has the stack's name")
+        XCTAssertEqual(strips([("VCA 1", false), ("Sub 1", true), ("Bass", false)], for: [("Vocals", true), ("Bass", false)]),
+                       [1, 2], "a stack in the first row")
+        XCTAssertEqual(strips([("Kick", false), ("Sub 1", true), ("Aux 2", false), ("Stereo Out", false)],
+                              for: [("Kick", false), ("Vocals", true)]), [0, 1], "a stack in the last row")
+    }
+
+    func testOnlyStacks() {
+        let tracks = [("Drums", true), ("Vocals", true)]
+        XCTAssertEqual(strips([("Sub 1", true), ("VCA 1", false), ("Sub 2", true), ("Stereo Out", false)], for: tracks), [0, 2])
+        XCTAssertEqual(strips([("Sub 1", true), ("Sub 2", true), ("Sub 3", true)], for: tracks), [nil, nil],
+                       "one stack is hidden, and nothing says which")
+    }
+
+    /// Recorded in Logic 13: flattening the stack "Toms" and building it again left a strip named "Toms".
+    func testAStripLeftBehindByAFlattenedStackIsNotTheStack() {
+        XCTAssertEqual(strips(
+            [("Audio 1", false), ("Sub 1", true), ("Sum 1", true), ("Toms", true), ("Stereo Out", false), ("Master", false), ("Toms", false)],
+            for: [("Audio 1", false), ("Sub 1", true), ("Sum 1", true), ("Toms", true)]), [0, 1, 2, 3])
     }
 
     /// Measured in Logic 13 with the output track shown: a bus without a track sits before the output.
-    func testABusWithoutATrackDoesNotBlockOtherTracks() {
-        let tracks = ["Kick", "Snare", "Aux 3", "Stereo Out"]
-        XCTAssertEqual(SessionOrganizer.mixerStrips(
-            stripNames: ["Kick", "Snare", "Aux 3", "Aux 2", "Stereo Out", "Master"], trackNames: tracks), [0, 1, 2, 4])
+    func testStripsWithoutAVisibleTrackDoNotBlockTheOthers() {
+        XCTAssertEqual(strips([("Kick", false), ("Snare", false), ("Aux 3", false), ("Aux 2", false), ("Stereo Out", false), ("Master", false)],
+                              for: [("Kick", false), ("Snare", false), ("Aux 3", false), ("Stereo Out", false)]), [0, 1, 2, 4])
+        XCTAssertEqual(strips([("Kick", false), ("Hidden", false), ("Sub 1", true), ("Bass", false)],
+                              for: [("Kick", false), ("Vocals", true), ("Bass", false)]), [0, 2, 3], "a hidden track")
     }
 
     func testAStripThatCouldBeEitherOfTwoIsNotGuessed() {
-        XCTAssertEqual(SessionOrganizer.mixerStrips(
-            stripNames: ["Kick", "Verb", "Verb", "Stereo Out"], trackNames: ["Kick", "Verb", "Stereo Out"]), [0, nil, 3])
-        XCTAssertEqual(SessionOrganizer.mixerStrips(
-            stripNames: ["Gtr", "Gtr", "Stereo Out"], trackNames: ["Gtr", "Gtr"]), [0, 1], "two tracks, two strips")
+        XCTAssertEqual(strips([("Kick", false), ("Verb", false), ("Verb", false), ("Stereo Out", false)],
+                              for: [("Kick", false), ("Verb", false), ("Stereo Out", false)]), [0, nil, 3])
+        XCTAssertEqual(strips([("Gtr", false), ("Gtr", false), ("Stereo Out", false)], for: [("Gtr", false), ("Gtr", false)]),
+                       [0, 1], "two tracks, two strips")
+        XCTAssertEqual(strips([("Sub 1", true), ("Drums", false), ("Bass", false)], for: [("Drums", true), ("Drums", false), ("Bass", false)]),
+                       [0, 1, 2], "a stack and its track share a name")
     }
 
     func testPaletteSwatchesFollowTheGridAndSkipTheResetButton() {
