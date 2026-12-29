@@ -258,6 +258,25 @@ final class StackListTests: XCTestCase {
         await assertRefused(session(), "cannot be moved") { await StackList.change(at: 1, adding: [9], removing: [], on: $0) }
     }
 
+    /// Flattening leaves a strip with the stack's name in the Mixer, so a track of that name can't be selected.
+    func testAStackNamedLikeOneOfItsTracksIsNotTakenApart() async throws {
+        for open in [true, false] {
+            let member = Session(stack("Bass", ["Bass", "Sub"], open: open) + [Track(name: "Pad")])
+            await assertRefused(member, "both called 'Bass'") { await StackList.change(at: 0, adding: [open ? 3 : 1], removing: [], on: $0) }
+            let added = Session(stack("Bass", ["Sub"], open: open) + [Track(name: "Bass")])
+            await assertRefused(added, "both called 'Bass'") { await StackList.change(at: 0, adding: [open ? 2 : 1], removing: [], on: $0) }
+            for session in [member, added] {
+                let log = await session.log
+                XCTAssertFalse(log.contains("flatten Bass"))
+            }
+            let flat = await StackList.flatten(at: 0, on: member)
+            XCTAssertTrue(flat.isSuccess, "nothing has to be selected afterwards")
+        }
+        let leaving = Session(stack("Bass", ["Bass", "Sub"], open: true))
+        let removed = await StackList.change(at: 0, adding: [], removing: [1], on: leaving)
+        XCTAssertTrue(removed.isSuccess, removed.message)
+    }
+
     func testAStackThatIsNotAProvenFolderIsRefused() async throws {
         for open in [true, false] {
             let summing = Session(stack("Sum", ["A", "B"], open: open, summing: true) + [Track(name: "C")])

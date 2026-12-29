@@ -655,22 +655,13 @@ actor AccessibilityChannel: Channel {
         }
     }
 
-    /// Where these tracks are now. Nil when one is missing or fits more than one row.
-    private static func positions(of tracks: [TrackID], in rows: [TrackID]) -> [Int]? {
-        let found = tracks.compactMap { track -> Int? in
-            let fits = rows.indices.filter { rows[$0] == track }
-            return fits.count == 1 ? fits[0] : nil
-        }
-        return found.count == tracks.count ? found : nil
-    }
-
     /// The row that shows this track now.
     private static func row(of track: TrackID) -> AXSnapshot? {
         AXReadBudget.search {
             guard let list = AXLogicProElements.getTrackHeaders(in: ProjectWindow.trackWindow) else { return nil }
             let rows = AXHelpers.getChildren(list).filter { track.fits(AXHelpers.getDescription($0)) }
                 .map { AXSnapshot.read($0, depth: AXValueExtractors.headerDepth) }
-                .filter { track.fits($0.description) && AXValueExtractors.trackName(in: $0) == track.name }
+                .filter(track.isShown)
             return rows.count == 1 ? rows[0] : nil
         }
     }
@@ -703,7 +694,7 @@ actor AccessibilityChannel: Channel {
                 guard let list = AXLogicProElements.getTrackHeaders(in: ProjectWindow.trackWindow) else { return .failure(AXFailure(Self.noTrackList)) }
                 // Logic lists only some of the tracks for a moment while a stack opens or closes.
                 guard case .success(let found) = Self.identifiedRows(),
-                      let positions = Self.positions(of: tracks, in: found.map(\.id)) else {
+                      let positions = TrackID.positions(of: tracks, in: found.map(\.id)) else {
                     advice = "The track list changed. Try again."
                     return .success(false)
                 }
@@ -742,11 +733,8 @@ actor AccessibilityChannel: Channel {
 
     private static func names(_ tracks: [TrackID]) -> String { tracks.map { "'\($0.name)'" }.joined(separator: ", ") }
 
-    /// Whether exactly these tracks are selected. With `strict`, a row that does not say counts as selected.
-    private static func isSelection(_ tracks: [TrackID], strict: Bool = false) -> Bool {
-        guard let list = AXLogicProElements.getTrackHeaders(in: ProjectWindow.trackWindow) else { return false }
-        let labels = AXHelpers.getChildren(list).filter { AXValueExtractors.rowSelection($0) ?? strict }.map { AXHelpers.getDescription($0) }
-        return labels.count == tracks.count && tracks.allSatisfy { track in labels.contains { track.fits($0) } }
+    private static func isSelection(_ tracks: [TrackID]) -> Bool {
+        AXLogicProElements.trackRows(in: ProjectWindow.trackWindow).map { TrackID.isSelection(tracks, in: $0) } ?? false
     }
 
     /// How the Mixer's strips line up with the track list. Logic 13 takes a selection only from the Mixer.
@@ -1131,7 +1119,7 @@ actor AccessibilityChannel: Channel {
         for _ in 0..<8 {
             guard let current = node else { return nil }
             if isControl, AXHelpers.getRole(current) == kAXLayoutItemRole || track.prefix != nil && track.fits(AXHelpers.getDescription(current)) {
-                return track.fits(AXHelpers.getDescription(current)) ? point : nil
+                return track.isShown(by: AXSnapshot.read(current, depth: AXValueExtractors.headerDepth)) ? point : nil
             }
             isControl = isControl || CFEqual(current, element) && control.matches(AXSnapshot.read(current, depth: 0))
             node = AXHelpers.getAttribute(current, kAXParentAttribute)
@@ -1262,7 +1250,7 @@ actor AccessibilityChannel: Channel {
     /// and the button's state are read again last. Unless `isAnyStrip`, no other strip may have the name.
     private static func pressStrip(_ control: RowControl, of track: TrackID, to wanted: Bool, isAnyStrip: Bool) -> Bool {
         let button = AXReadBudget.search { () -> AXUIElement? in
-            guard case .success(let found) = identifiedRows(), let row = positions(of: [track], in: found.map(\.id))?.first,
+            guard case .success(let found) = identifiedRows(), let row = TrackID.positions(of: [track], in: found.map(\.id))?.first,
                   case .matched(let area, let strips) = matchMixer(found.map(\.row)), let strip = strips[row] else { return nil }
             if !isAnyStrip {
                 let same = AXHelpers.getChildren(area).filter { AXLogicProElements.stripName($0) == track.name }
@@ -1361,7 +1349,8 @@ actor AccessibilityChannel: Channel {
     private static func currentName(of track: TrackID, or newName: String) -> String? {
         AXReadBudget.search {
             guard let prefix = track.prefix else {
-                return [newName, track.name].first { row(of: TrackID(label: nil, name: $0)) != nil }
+                // The old name first: another track can have the new one already.
+                return [track.name, newName].first { row(of: TrackID(label: nil, name: $0)) != nil }
             }
             guard let list = AXLogicProElements.getTrackHeaders(in: ProjectWindow.trackWindow) else { return nil }
             let rows = AXHelpers.getChildren(list).filter { AXHelpers.getDescription($0)?.hasPrefix(prefix) == true }
@@ -1378,19 +1367,19 @@ actor AccessibilityChannel: Channel {
     private func typeName(_ name: String, over track: TrackID) async -> TrackRename.Attempt {
         if let dialog = Self.dialogProblem() { return .refused(dialog) }
         if let failure = await selectTracks([track]) { return .refused(failure) }
-        var field: AXUIElement?
+        var find = { Self.nameEditor(of: track) }
         if let failure = await pressMenu(["Track", "Rename Track"], on: [track]) {
             guard failure.allowFallback else { return .refused(failure.message) }
             // Older Logic versions without Track > Rename Track let the name field be typed into.
             if let failure = await ProjectWindow.writeError() { return .refused(failure) }
-            field = Self.row(of: track).flatMap { AXLogicProElements.findTrackNameField(in: $0.element) }
-            guard let field else { return .refused(failure.message) }
+            find = { Self.row(of: track).flatMap { AXLogicProElements.findTrackNameField(in: $0.element) } }
+            guard let field = find() else { return .refused(failure.message) }
             AXHelpers.performAction(field, kAXPressAction)
         } else {
-            field = await AXHelpers.poll(seconds: 2) { Self.nameEditor(of: track) }
+            _ = await AXHelpers.poll(seconds: 2, find)
         }
         if let failure = await ProjectWindow.writeError() { return .refused(failure) }
-        guard let field else { return .typed }
+        guard let field = find() else { return .typed }
         if AXHelpers.setAttribute(field, kAXValueAttribute, name as CFTypeRef) {
             if let failure = await ProjectWindow.writeError() {
                 return .refused("\(failure) Track '\(track.name)' may already have been renamed in the original project.")
@@ -1938,7 +1927,7 @@ extension AccessibilityChannel: StackRail {
         switch Self.bounded(Self.identifiedRows) {
         case .failure(let failure): return failure.message
         case .success(let found):
-            guard let positions = Self.positions(of: tracks, in: found.map(\.id)) else {
+            guard let positions = TrackID.positions(of: tracks, in: found.map(\.id)) else {
                 return "The track list changed, or two tracks can't be told apart, so nothing was changed. Try again."
             }
             return Self.matchMixer(found.map(\.row)).problem(for: positions).map { "Nothing was changed. \($0)" }
@@ -1961,11 +1950,11 @@ extension AccessibilityChannel: StackRail {
         let ready = Self.bounded {
             menuCommand(["Track", "Flatten Stack"]).flatMap { command in
                 Self.stackList().flatMap { rows -> Result<AXUIElement, AXFailure> in
-                    guard let index = Self.positions(of: [stack], in: rows.map(\.id))?.first, rows[index].arrow != nil else {
+                    guard let index = TrackID.positions(of: [stack], in: rows.map(\.id))?.first, rows[index].arrow != nil else {
                         return .failure(AXFailure("Stack '\(stack.name)' is no longer where it was, so nothing was changed. Try again."))
                     }
                     if let refusal = StackList.refusal(at: index, in: rows) { return .failure(AXFailure(refusal.message)) }
-                    guard Self.isSelection([stack], strict: true) else {
+                    guard Self.isSelection([stack]) else {
                         return .failure(AXFailure("Could not confirm that only stack '\(stack.name)' is selected, so nothing was changed"))
                     }
                     return .success(command)

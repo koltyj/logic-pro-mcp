@@ -68,7 +68,11 @@ enum RowPress {
             }
             last = point
         }
-        guard isSent || (problem == unreachable && pressStrip(true)) else { return .notSent(problem) }
+        if !isSent, problem == unreachable {
+            if let failure = await ready() { return .notSent(failure) }
+            isSent = pressStrip(true)
+        }
+        guard isSent else { return .notSent(problem) }
         for _ in 0..<20 {
             if find().flatMap(state) == wanted { return .done }
             await pause(0.1)

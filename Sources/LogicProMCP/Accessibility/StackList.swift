@@ -137,6 +137,11 @@ enum StackList {
         guard !wanted.isEmpty else {
             return await refuse("That would leave stack \(index) empty. Use flatten_stack to remove the stack.", folder, on: rail)
         }
+        // Flattening leaves the stack's strip in the Mixer (measured on Logic 13), and the tracks are selected there.
+        guard !wanted.contains(where: { $0.name == folder.stack.name }) else {
+            return await refuse("Stack \(index) and one of its tracks are both called '\(folder.stack.name)', so it could not be built again and nothing was changed. "
+                + "Rename one of them and try again.", folder, on: rail)
+        }
         if let problem = await rail.selectionProblem([folder.stack.id] + wanted.map(\.id)) { return await refuse(problem, folder, on: rail) }
 
         switch await rail.flattenFolder(folder.stack.id) {
