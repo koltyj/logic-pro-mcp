@@ -1,0 +1,143 @@
+import ApplicationServices
+import XCTest
+@testable import LogicProMCP
+
+/// Measured on Logic 13: when a stack opens, Logic reuses its row controls. A saved reference to the
+/// arrow of "Bass" then was the Mute button of "Audio 1", which the server clicked in 5 of 6 trials.
+final class RowPressTests: XCTestCase {
+    /// Controls are handed out by position on screen, as Logic does.
+    private final class Screen {
+        var rows: [(track: String, control: String)]
+        var isOn: [String: Bool] = [:]
+        var clicked: [String] = []
+        var isReachable = true
+        var ignoresClicks = false
+
+        init(_ rows: [(String, String)]) { self.rows = rows }
+
+        func press(_ row: Int) -> Bool {
+            let key = rows[row].track + " " + rows[row].control
+            clicked.append(key)
+            if !ignoresClicks { isOn[key, default: false].toggle() }
+            return true
+        }
+    }
+
+    /// `strip` stands for the Mixer: it returns whether it pressed the track's own button.
+    private func set(
+        _ screen: Screen, _ wanted: Bool = true, ready: @escaping () -> String? = { nil }, comeForward: @escaping () -> Void = {},
+        pause: @escaping () -> Void = {}, strip: (Bool) -> Bool = { _ in false }
+    ) async -> RowPress.Outcome {
+        await RowPress.set(
+            to: wanted, ready: { ready() },
+            find: { screen.rows.firstIndex { $0.track == "Bass" } },
+            state: { screen.isOn[screen.rows[$0].track + " " + screen.rows[$0].control] ?? false },
+            pressStrip: strip, comeForward: { comeForward(); return nil },
+            reach: { screen.isReachable ? CGPoint(x: 0, y: $0) : nil },
+            click: { screen.press(Int($0.y)) }, reveal: { _ in }, pause: { _ in pause() }
+        )
+    }
+
+    func testTheControlIsFoundAgainAfterEveryWait() async {
+        let screen = Screen([("Drums", "arrow"), ("Bass", "arrow")])
+        // While Logic comes to the front, the user opens Drums.
+        let outcome = await set(screen, comeForward: {
+            screen.rows = [("Drums", "arrow"), ("Audio 1", "mute"), ("Bass", "arrow")]
+        })
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(screen.clicked, ["Bass arrow"])
+    }
+
+    /// The state was read from the saved control too, so the wrong button's "on" counted as success.
+    func testAClickThatDidNotWorkIsNotReportedAsNothingChanged() async {
+        let screen = Screen([("Drums", "arrow"), ("Bass", "arrow")])
+        screen.ignoresClicks = true
+        let outcome = await set(screen)
+        XCTAssertEqual(outcome, .unconfirmed)
+        XCTAssertEqual(screen.clicked.count, 1, "a click that may have worked is not repeated")
+    }
+
+    func testNothingIsClickedWhenTheTrackIsGoneOrCovered() async {
+        let gone = Screen([("Drums", "arrow")])
+        let missing = await set(gone)
+        XCTAssertEqual(missing, .notSent("could not find it in the track list"))
+        let covered = Screen([("Bass", "arrow")])
+        covered.isReachable = false
+        let unreachable = await set(covered)
+        XCTAssertEqual(unreachable, .notSent(RowPress.unreachable))
+        XCTAssertEqual(gone.clicked + covered.clicked, [])
+        let already = await set(Screen([("Bass", "arrow")]), false)
+        XCTAssertEqual(already, .already)
+        let stopped = await set(Screen([("Bass", "arrow")]), ready: { "The project changed." })
+        XCTAssertEqual(stopped, .notSent("The project changed."))
+    }
+
+    /// A click arrived after the rows had moved and soloed another stack. A press on the strip does not travel.
+    func testTheMixerStripIsPressedFirstAndNothingIsClicked() async {
+        let screen = Screen([("Drums", "arrow"), ("Bass", "arrow")])
+        var isForward = false
+        let outcome = await set(screen, comeForward: { isForward = true }, strip: { isAnyStrip in !isAnyStrip && screen.press(1) })
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(screen.clicked, ["Bass arrow"])
+        XCTAssertFalse(isForward, "Logic can stay in the background")
+    }
+
+    func testAClickWaitsUntilTheRowsStopMoving() async {
+        let screen = Screen([("Drums", "arrow"), ("Bass", "arrow")])
+        var moves = 3
+        var places: [Int] = []
+        let outcome = await RowPress.set(
+            to: true, ready: { nil }, find: { screen.rows.firstIndex { $0.track == "Bass" } },
+            state: { screen.isOn[screen.rows[$0].track + " arrow"] ?? false }, pressStrip: { _ in false }, comeForward: { nil },
+            reach: { CGPoint(x: 0, y: $0) }, click: { places.append(Int($0.y)); return screen.press(Int($0.y)) }, reveal: { _ in },
+            pause: { _ in
+                guard moves > 0 else { return }
+                moves -= 1
+                screen.rows.insert(("Audio \(moves)", "mute"), at: 1)
+            }
+        )
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(places, [4])
+    }
+
+    /// With two strips of the same name the click comes first, because the row has the track number.
+    func testAStripWithoutAUniqueNameIsOnlyUsedWhenTheRowCannotBeReached() async {
+        let screen = Screen([("Bass", "arrow")])
+        screen.isReachable = false
+        let outcome = await set(screen, strip: { isAnyStrip in isAnyStrip && screen.press(0) })
+        XCTAssertEqual(outcome, .done)
+        var used = false
+        _ = await set(Screen([("Drums", "arrow")]), strip: { _ in used = true; return true })
+        XCTAssertFalse(used, "the track is not in the list")
+    }
+
+    private func control(_ role: String, _ description: String? = nil, title: String? = nil) -> AXSnapshot {
+        var control = AXSnapshot(element: AXUIElementCreateSystemWide())
+        (control.role, control.description, control.title) = (role, description, title)
+        return control
+    }
+
+    func testAControlIsRecognizedByItsRoleAndLabel() {
+        let mute = control(kAXCheckBoxRole, "Mute"), arrow = control(kAXDisclosureTriangleRole, "")
+        XCTAssertTrue(RowControl.mute.matches(mute))
+        XCTAssertFalse(RowControl.stackArrow.matches(mute), "the reused arrow")
+        XCTAssertTrue(RowControl.stackArrow.matches(arrow))
+        XCTAssertFalse(RowControl.mute.matches(arrow))
+        XCTAssertFalse(RowControl.solo.matches(mute))
+        XCTAssertTrue(RowControl.record.matches(control(kAXCheckBoxRole, "Record Enable")))
+        XCTAssertTrue(RowControl.solo.matches(control(kAXButtonRole, title: "S")), "older Logic versions")
+        XCTAssertFalse(RowControl.inputMonitoring.matches(control(kAXButtonRole)))
+    }
+
+    func testATrackIsKnownByItsNumberAndName() {
+        let bass = TrackID(label: "Track 5 “Bass”, mute", name: "Bass")
+        XCTAssertEqual(bass, TrackID(number: 5, name: "Bass"))
+        XCTAssertTrue(bass.fits("Track 5 “Bass”"))
+        XCTAssertFalse(bass.fits("Track 6 “Bass”"))
+        XCTAssertFalse(bass.fits("Track 5 “Keys”"))
+        XCTAssertFalse(bass.fits(nil))
+        XCTAssertEqual(TrackID(label: "Track 1 “Track”", name: "Track"), TrackID(number: 1, name: "Track"))
+        XCTAssertEqual(TrackID(label: "Track 2 “mute”, mute", name: "mute"), TrackID(number: 2, name: "mute"))
+        XCTAssertNotNil(TrackID(label: "軌道 5「Bass」, 靜音", name: "Bass").prefix)
+    }
+}

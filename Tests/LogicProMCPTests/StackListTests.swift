@@ -2,213 +2,339 @@ import CoreGraphics
 import XCTest
 @testable import LogicProMCP
 
-/// Stacks in a track list that behaves like Logic 13's: closing a stack hides everything inside it,
-/// numbers stay, and a nested stack's arrow is indented by 13 points.
+/// A track list that behaves like Logic 13's: closing a stack hides everything inside it, numbers stay
+/// while stacks open and close, a nested stack's arrow is indented by 13 points, and flattening a stack
+/// removes its own track, so later numbers go down by one.
+private actor Session: StackRail {
+    struct Track: Equatable {
+        var name: String
+        var level = 0
+        var isStack = false
+        var isSumming = false
+        var isOpen = false
+    }
+
+    private(set) var tracks: [Track]
+    /// What was opened, closed, flattened or created, in order.
+    private(set) var log: [String] = []
+    var hidesRecordEnable = false
+    var isMixerClosed = false
+    /// Steps that fail: "flatten", "create", "name", "undo", or "open Bass" for a stack.
+    var failing: Set<String> = []
+    /// What the user does before the nth step of the server.
+    var user: (step: Int, act: @Sendable (isolated Session) -> Void)?
+    private var steps = 0
+    private var beforeFlatten: [Track]?
+
+    init(_ tracks: [Track]) { self.tracks = tracks }
+
+    func configure(_ change: @Sendable (isolated Session) -> Void) { change(self) }
+
+    private func step() {
+        steps += 1
+        if let user, user.step == steps { user.act(self) }
+    }
+
+    func toggle(_ name: String) {
+        if let row = tracks.firstIndex(where: { $0.name == name && $0.isStack }) { tracks[row].isOpen.toggle() }
+    }
+
+    private var visible: [StackList.Row] {
+        var rows: [StackList.Row] = [], hiddenBelow: Int?
+        for (offset, track) in tracks.enumerated() {
+            if let level = hiddenBelow, track.level > level { continue }
+            hiddenBelow = track.isStack && !track.isOpen ? track.level : nil
+            let audio: Set<StackKind.Control> = hidesRecordEnable ? [.common, .volume, .pan] : [.common, .volume, .pan, .recordEnable]
+            let controls: Set<StackKind.Control> = !track.isStack ? audio : track.isSumming ? audio.union([.arrow]) : [.common, .volume, .arrow]
+            rows.append(.init(number: offset + 1, name: track.name, header: .init(controls: controls, size: CGSize(width: 325, height: 65)),
+                              arrow: track.isStack ? .init(x: 264 + 13 * CGFloat(track.level), isOpen: track.isOpen) : nil))
+        }
+        return rows
+    }
+
+    func stackRows() async -> Result<[StackList.Row], AXFailure> {
+        step()
+        return .success(visible)
+    }
+
+    func selectionProblem(_ wanted: [TrackID]) async -> String? {
+        if isMixerClosed { return "Nothing was changed. Show the Mixer" }
+        return wanted.allSatisfy { track in visible.contains { $0.id == track } } ? nil : "The track list changed"
+    }
+
+    func setStack(_ stack: TrackID, open: Bool) async -> RowPress.Outcome {
+        step()
+        guard let row = visible.first(where: { $0.id == stack && $0.arrow != nil }) else { return .notSent("could not find it") }
+        guard tracks[row.number - 1].isOpen != open else { return .already }
+        guard !failing.contains("\(open ? "open" : "close") \(stack.name)") else { return .notSent(RowPress.unreachable) }
+        tracks[row.number - 1].isOpen = open
+        log.append("\(open ? "open" : "close") \(stack.name)")
+        return .done
+    }
+
+    func flattenFolder(_ stack: TrackID) async -> StackList.Flattened {
+        step()
+        guard let row = visible.first(where: { $0.id == stack && $0.arrow != nil }), !failing.contains("flatten") else {
+            return .refused("Logic did not accept the selection")
+        }
+        log.append("flatten \(stack.name)")
+        beforeFlatten = tracks
+        let level = tracks.remove(at: row.number - 1).level
+        for index in (row.number - 1)..<tracks.count {
+            guard tracks[index].level > level else { break }
+            tracks[index].level -= 1
+        }
+        return .done
+    }
+
+    func createFolder(of wanted: [TrackID], named name: String) async -> StackList.Created {
+        step()
+        let rows = visible.filter { row in wanted.contains(row.id) }
+        guard rows.count == wanted.count, !failing.contains("create") else { return .failed("Logic did not accept the selection") }
+        log.append("create \(name)")
+        let picked = Set(rows.map { $0.number - 1 }), top = picked.min()!
+        let members = picked.sorted().map { index -> Track in
+            var track = tracks[index]
+            track.level = 1
+            return track
+        }
+        tracks = tracks.indices.filter { !picked.contains($0) && $0 < top }.map { tracks[$0] }
+            + [Track(name: failing.contains("name") ? "Sub 3" : name, isStack: true)] + members
+            + tracks.indices.filter { !picked.contains($0) && $0 > top }.map { tracks[$0] }
+        return failing.contains("name") ? .unnamed("the name was not taken") : .done("created")
+    }
+
+    func undoFlatten(of stack: TrackID) async -> Bool {
+        step()
+        guard !failing.contains("undo"), let beforeFlatten else { return false }
+        log.append("undo")
+        tracks = beforeFlatten
+        return true
+    }
+
+    func members(of name: String) -> [String]? {
+        guard let row = tracks.firstIndex(where: { $0.name == name && $0.isStack }) else { return nil }
+        return tracks[(row + 1)...].prefix { $0.level > tracks[row].level }.map(\.name)
+    }
+
+    /// Which stacks are open, and what every stack holds.
+    var picture: [String: [String]] {
+        Dictionary(uniqueKeysWithValues: tracks.filter(\.isStack).map { ($0.name + ($0.isOpen ? " open" : ""), members(of: $0.name)!) })
+    }
+}
+
 final class StackListTests: XCTestCase {
-    private final class Rail {
-        struct Track {
-            let name: String
-            var level = 0
-            var isStack = false
-            var kind = StackKind.folder
-        }
-        let tracks: [Track]
-        var open: Set<Int>
-        private(set) var touched: [Int] = []
-        /// Stacks whose arrow stops working after this many changes.
-        var changesLeft = Int.max
-        var showsRecordEnable = true
-        /// What the user does to the list while the first stack is open or closed for the check.
-        var meanwhile: ([StackList.Row]) -> [StackList.Row] = { $0 }
-        private var reads = 0
+    private typealias Track = Session.Track
 
-        init(_ tracks: [Track], open: Set<Int>) {
-            self.tracks = tracks
-            self.open = open
-        }
+    private func stack(_ name: String, _ members: [String], open: Bool = false, summing: Bool = false) -> [Track] {
+        [Track(name: name, isStack: true, isSumming: summing, isOpen: open)] + members.map { Track(name: $0, level: 1) }
+    }
 
-        var rows: [StackList.Row] {
-            var rows: [StackList.Row] = [], hiddenBelow: Int?
-            for (offset, track) in tracks.enumerated() {
-                if let level = hiddenBelow, track.level > level { continue }
-                hiddenBelow = nil
-                let number = offset + 1
-                let extra: Set<StackKind.Control> = showsRecordEnable ? [.pan, .recordEnable] : [.pan]
-                let controls: Set<StackKind.Control> = track.isStack && track.kind == .folder ? [.common, .arrow, .volume]
-                    : Set([.common, .volume]).union(extra).union(track.isStack ? [.arrow] : [])
-                rows.append(.init(number: number, name: track.name, header: .init(controls: controls, size: CGSize(width: 325, height: 65)),
-                                  arrow: track.isStack ? .init(x: 264 + 13 * CGFloat(track.level), isOpen: open.contains(number)) : nil))
-                if track.isStack, !open.contains(number) { hiddenBelow = track.level }
-            }
-            return rows
-        }
+    /// Drums 1 (2-4), Bass 5 (6-8), Keys 9 (10-12), Audio 10: Astra's fixture for the timed trials.
+    private func session(drums: Bool = false, bass: Bool = false, keys: Bool = false) -> Session {
+        Session(stack("Drums", ["Audio 1", "Audio 2", "Audio 3"], open: drums) + stack("Bass", ["Audio 4", "Audio 5", "Audio 6"], open: bass)
+            + stack("Keys", ["Audio 7", "Audio 8", "Audio 9"], open: keys) + [Track(name: "Audio 10")])
+    }
 
-        func read() -> Result<[StackList.Row], AXFailure> {
-            reads += 1
-            return .success(reads == 2 ? meanwhile(rows) : rows)
-        }
+    /// The indices a client would send.
+    private func index(_ name: String, in session: Session) async throws -> Int {
+        let rows = try await session.stackRows().get()
+        return try XCTUnwrap(rows.firstIndex { $0.name == name }, name)
+    }
 
-        func set(_ number: Int, _ isOpen: Bool) -> String? {
-            guard open.contains(number) != isOpen else { return nil }
-            guard changesLeft > 0 else { return "Could not click" }
-            changesLeft -= 1
-            touched.append(number)
-            if isOpen { open.insert(number) } else { open.remove(number) }
-            return nil
+    private func change(_ session: Session, stack: String = "Bass", add: [String] = [], remove: [String] = []) async throws -> ChannelResult {
+        let at = try await index(stack, in: session)
+        var adding: [Int] = [], removing: [Int] = []
+        for name in add { adding.append(try await index(name, in: session)) }
+        for name in remove { removing.append(try await index(name, in: session)) }
+        return await StackList.change(at: at, adding: adding, removing: removing, on: session)
+    }
+
+    // MARK: - What the commands do
+
+    func testAddAndRemoveWithEveryStackOpenOrClosed() async throws {
+        for mask in 0..<8 {
+            let adding = session(drums: mask & 1 > 0, bass: mask & 2 > 0, keys: mask & 4 > 0)
+            let added = try await change(adding, add: ["Audio 10"])
+            XCTAssertTrue(added.isSuccess, added.message)
+            let picture = await adding.picture
+            XCTAssertEqual(picture["Bass"], ["Audio 4", "Audio 5", "Audio 6", "Audio 10"])
+            XCTAssertEqual(picture[mask & 1 > 0 ? "Drums open" : "Drums"], ["Audio 1", "Audio 2", "Audio 3"])
+            XCTAssertEqual(picture[mask & 4 > 0 ? "Keys open" : "Keys"], ["Audio 7", "Audio 8", "Audio 9"])
+            guard mask & 2 > 0 else { continue }
+            let removing = session(drums: mask & 1 > 0, bass: true, keys: mask & 4 > 0)
+            let removed = try await change(removing, remove: ["Audio 5"])
+            XCTAssertTrue(removed.isSuccess, removed.message)
+            let members = await removing.members(of: "Bass")
+            XCTAssertEqual(members, ["Audio 4", "Audio 6"])
         }
     }
 
-    private func contents(_ rail: Rail, _ index: Int, adding: [Int] = []) async -> Result<StackList.Contents, AXFailure> {
-        await StackList.contents(of: index, adding: adding, read: { rail.read() }, setOpen: { rail.set($0, $1) })
-    }
-
-    private func proof(_ rail: Rail, _ index: Int) async -> Result<(stack: StackList.Row, wasOpened: Bool), AXFailure> {
-        await StackList.proveFolder(at: index, read: { rail.read() }, setOpen: { rail.set($0, $1) })
-    }
-
-    private func message<T>(_ result: Result<T, AXFailure>) -> String {
-        if case .failure(let failure) = result { return failure.message }
-        return "accepted"
-    }
-
-    /// Vocals 1 (2, 3), Sub 4 (Drums 5 (6), Keys 7 (8, 9)), Pad 10.
-    private func nested(open: Set<Int>) -> Rail {
-        Rail([.init(name: "Vocals", isStack: true), .init(name: "Lead", level: 1), .init(name: "Dbl", level: 1),
-              .init(name: "Sub", isStack: true), .init(name: "Drums", level: 1, isStack: true), .init(name: "Kick", level: 2),
-              .init(name: "Keys", level: 1, isStack: true), .init(name: "Piano", level: 2), .init(name: "Organ", level: 2),
-              .init(name: "Pad")], open: open)
-    }
-
-    /// In a live test the refusal came after every stack had been closed, and Vocals stayed closed.
-    func testAStackInsideAnotherIsRefusedBeforeAnyStackIsTouched() async {
-        for index in [6, 3] {
-            let rail = nested(open: [1, 4, 5, 7])
-            let result = await contents(rail, index)
-            XCTAssertTrue(message(result).contains(index == 6 ? "is inside another stack" : "contains another stack"), message(result))
-            XCTAssertEqual(rail.touched, [])
-            XCTAssertEqual(rail.open, [1, 4, 5, 7])
-        }
-    }
-
-    func testAClosedStackThatHidesAnotherIsRefusedAndClosedAgain() async {
-        let rail = nested(open: [1, 5, 7])
-        let result = await contents(rail, 3, adding: [10])
-        XCTAssertTrue(message(result).contains("contains another stack"), message(result))
-        XCTAssertEqual(rail.open, [1, 5, 7])
-    }
-
-    /// Other stacks, nested or not, stay as they are.
-    func testOnlyTheStackItselfIsOpenedOrClosed() async throws {
-        for open in [[1, 4, 5, 7], [4, 5, 7], [1], []] as [Set<Int>] {
-            let rail = nested(open: open)
-            let found = try await contents(rail, 0).get()
-            XCTAssertEqual(found, .init(first: 2, last: 3, taken: []))
-            XCTAssertEqual(rail.open, open)
-            XCTAssertEqual(rail.touched, [1, 1])
-        }
-    }
-
-    func testATrackIsFoundInTheStackThatHoldsIt() async throws {
-        let rail = nested(open: [1, 4, 5, 7])
-        let found = try await contents(rail, 0, adding: [3, 9, 10]).get()
-        XCTAssertEqual(found.taken, [9, 3], "Organ is two stacks deep, Dbl is in Vocals, Pad is loose")
-        XCTAssertEqual(rail.open, [1, 4, 5, 7])
-        XCTAssertEqual(Set(rail.touched), [1, 4])
+    /// A closed stack has to be opened for the check and is flattened while it is open.
+    func testAClosedStackIsOpenedOnce() async throws {
+        let session = session()
+        _ = try await change(session, add: ["Audio 10"])
+        let log = await session.log
+        XCTAssertEqual(log, ["open Bass", "flatten Bass", "create Bass"])
     }
 
     /// Nothing follows the last stack, so no gap in the numbers shows how many tracks it holds.
-    func testTheLastStackIsCountedWhetherItIsOpenOrClosed() async throws {
-        for open in [[], [2]] as [Set<Int>] {
-            let rail = Rail([.init(name: "Beat"), .init(name: "Toms", isStack: true), .init(name: "Tom 1", level: 1), .init(name: "Tom 2", level: 1)],
-                            open: open)
-            let found = try await contents(rail, 1).get()
-            XCTAssertEqual(found, .init(first: 3, last: 4, taken: []))
-            XCTAssertEqual(rail.open, open)
+    func testTheLastStackKeepsEveryTrack() async throws {
+        for open in [true, false] {
+            let session = Session([Track(name: "Kick")] + stack("Toms", ["Tom 1", "Tom 2", "Tom 3"], open: open))
+            let result = try await change(session, stack: "Toms", add: ["Kick"])
+            XCTAssertTrue(result.isSuccess, result.message)
+            let members = await session.members(of: "Toms")
+            XCTAssertEqual(members, ["Kick", "Tom 1", "Tom 2", "Tom 3"])
         }
     }
 
     /// The state organize leaves behind: every track inside a closed folder stack.
-    private func organized(_ kind: StackKind = .folder) -> Rail {
-        Rail([.init(name: "Drums", isStack: true, kind: kind), .init(name: "Kick", level: 1), .init(name: "Snare", level: 1),
-              .init(name: "Bass", isStack: true, kind: kind), .init(name: "Sub", level: 1)], open: [])
+    func testAClosedFolderIsFlattenedWhenNoOtherTrackIsVisible() async {
+        let session = Session(stack("Drums", ["Kick", "Snare"]) + stack("Bass", ["Sub"]))
+        let result = await StackList.flatten(at: 0, on: session)
+        XCTAssertTrue(result.isSuccess, result.message)
+        let picture = await session.picture
+        XCTAssertEqual(picture, ["Bass": ["Sub"]])
     }
 
-    func testAClosedFolderIsOpenedForTheProofWhenNoOtherTrackIsVisible() async throws {
-        let rail = organized()
-        let opened = try await proof(rail, 0).get()
-        XCTAssertEqual(opened.stack.name, "Drums")
-        XCTAssertTrue(opened.wasOpened)
-        XCTAssertEqual(rail.open, [1], "open until it is flattened, and Bass stays closed")
+    // MARK: - Refusals leave everything as it was
+
+    private func assertRefused(_ session: Session, _ words: String, _ command: (Session) async throws -> ChannelResult) async rethrows {
+        let before = await session.tracks
+        let result = try await command(session)
+        XCTAssertFalse(result.isSuccess)
+        XCTAssertTrue(result.message.contains(words), result.message)
+        let after = await session.tracks
+        XCTAssertEqual(before, after)
     }
 
-    func testAFolderThatStillCannotBeProvenIsClosedAgain() async {
-        let rail = organized()
-        rail.showsRecordEnable = false
-        let result = await proof(rail, 0)
-        XCTAssertTrue(message(result).contains("Turn on Record Enable"), message(result))
-        XCTAssertEqual(rail.open, [])
-        XCTAssertEqual(rail.touched, [1, 1])
-    }
-
-    func testASummingStackIsRefusedWithoutOpeningIt() async {
-        let rail = organized(.summing)
-        for result in [message(await proof(rail, 0)), message(await contents(rail, 0))] {
-            XCTAssertTrue(result.contains("is a summing stack"), result)
-        }
-        XCTAssertEqual(rail.touched, [])
-    }
-
-    /// The row from before was looked up in the newer list, which crashed the server when that was shorter.
-    func testAListThatMovesWhileTheStackIsOpenIsRefused() async {
-        let changes: [(String, ([StackList.Row]) -> [StackList.Row])] = [
-            ("shorter", { $0.filter { $0.name == "Bass" } }),
-            ("moved up", { $0.filter { $0.name != "Drums" } }),
-            ("moved down", { [$0[0]] + $0 }),
-            ("lost", { $0.filter { $0.name != "Bass" } }),
-            ("listed twice", { $0 + $0.filter { $0.name == "Bass" } }),
-            ("empty", { _ in [] }),
-        ]
-        for (what, change) in changes {
-            for read in [{ rail in self.message(await self.contents(rail, 1)) }, { rail in self.message(await self.proof(rail, 1)) }]
-                as [(Rail) async -> String] {
-                let rail = organized()
-                rail.meanwhile = change
-                let result = await read(rail)
-                XCTAssertEqual(result, "The track list changed, so nothing was changed. Try again.", what)
-                XCTAssertEqual(rail.open, [], what)
+    /// flatten_stack removed a closed folder with a summing stack in it, then said that it had failed.
+    func testAStackAroundAnotherIsRefusedByEveryCommandOpenOrClosed() async throws {
+        for open in [true, false] {
+            for command in 0..<2 {
+                let nested = Session([Track(name: "Audio 1"), Track(name: "Sub 4", isStack: true, isOpen: open),
+                                      Track(name: "Sum 1", level: 1, isStack: true, isSumming: true), Track(name: "Aux 1", level: 2),
+                                      Track(name: "Aux 3", level: 1), Track(name: "Audio 2")])
+                try await assertRefused(nested, "contains another stack") {
+                    command == 0 ? await StackList.flatten(at: 1, on: $0) : try await self.change($0, stack: "Sub 4", add: ["Audio 1"])
+                }
+                let log = await nested.log
+                XCTAssertEqual(log, open ? [] : ["open Sub 4", "close Sub 4"])
             }
         }
+        let inside = Session([Track(name: "Sub", isStack: true, isOpen: true), Track(name: "Keys", level: 1, isStack: true, isOpen: true),
+                              Track(name: "Piano", level: 2), Track(name: "Organ", level: 2), Track(name: "Pad")])
+        try await assertRefused(inside, "is inside another stack") { try await self.change($0, stack: "Keys", remove: ["Piano"]) }
+        await assertRefused(inside, "is inside another stack") { await StackList.flatten(at: 1, on: $0) }
     }
 
-    /// The only track that disappeared was above the empty stack, and the range up to it crashed the server.
-    func testAnEmptyStackIsRefusedWhileOtherStacksChange() async {
-        let tracks: [Rail.Track] = [.init(name: "A", isStack: true), .init(name: "Kick", level: 1), .init(name: "B", isStack: true),
-                                    .init(name: "Bass", level: 1), .init(name: "Empty", isStack: true), .init(name: "Pad")]
-        for changes in [false, true] {
-            let rail = Rail(tracks, open: [1, 5])
-            // The user closes A and opens B, so "Empty" stays in its row.
-            if changes { rail.meanwhile = { _ in Rail(tracks, open: [3]).rows } }
-            let result = await contents(rail, 3)
-            XCTAssertTrue(message(result).contains("Could not count the tracks in stack 3"), message(result))
-            XCTAssertEqual(rail.open, [1, 5])
+    /// With the Mixer closed the stack was flattened and could not be built again.
+    func testAClosedMixerIsRefusedBeforeAnythingIsTouched() async throws {
+        for command in 0..<3 {
+            let session = session(bass: true)
+            await session.configure { $0.isMixerClosed = true }
+            try await assertRefused(session, "Show the Mixer") {
+                switch command {
+                case 0: await StackList.flatten(at: 1, on: $0)
+                case 1: try await self.change($0, add: ["Audio 10"])
+                default: try await self.change($0, remove: ["Audio 5"])
+                }
+            }
+            let log = await session.log
+            XCTAssertEqual(log, [])
         }
     }
 
-    func testAStackThatIsRefusedLeavesTheStackAboveATrackAlone() async {
-        let rail = nested(open: [1, 5, 7])
-        let result = await contents(rail, 3, adding: [2])
-        XCTAssertTrue(message(result).contains("contains another stack"), message(result))
-        XCTAssertEqual(rail.touched, [4, 4], "Vocals is only opened or closed once Sub is known to be fine")
+    func testTracksThatDoNotFitAreRefused() async throws {
+        try await assertRefused(session(drums: true, bass: true), "Track 1 ('Audio 1') is already in a stack") { try await self.change($0, add: ["Audio 1"]) }
+        try await assertRefused(session(bass: true), "is already in a stack") { try await self.change($0, add: ["Audio 4"]) }
+        try await assertRefused(session(drums: true, bass: true), "is not in stack") { try await self.change($0, remove: ["Audio 1"]) }
+        try await assertRefused(session(), "is not in stack") { try await self.change($0, remove: ["Audio 10"]) }
+        try await assertRefused(session(bass: true), "would leave stack") { try await self.change($0, remove: ["Audio 4", "Audio 5", "Audio 6"]) }
+        try await assertRefused(session(bass: true), "does not work with stacks inside stacks") { try await self.change($0, add: ["Keys"]) }
+        await assertRefused(session(), "is not a track stack") { await StackList.flatten(at: 3, on: $0) }
+        await assertRefused(session(), "is not a track stack") { await StackList.change(at: 9, adding: [0], removing: [], on: $0) }
+        await assertRefused(session(), "cannot be moved") { await StackList.change(at: 1, adding: [9], removing: [], on: $0) }
     }
 
-    func testAStackThatCannotBePutBackIsNamed() async {
-        let rail = nested(open: [1])
-        rail.changesLeft = 1
-        let result = await contents(rail, 0)
-        XCTAssertTrue(message(result).contains("Stack 'Vocals' was open before"), message(result))
-        let stuck = nested(open: [1])
-        stuck.changesLeft = 0
-        let untouched = await contents(stuck, 0)
-        XCTAssertEqual(message(untouched), "Could not click. Nothing was changed.")
+    func testAStackThatIsNotAProvenFolderIsRefused() async throws {
+        for open in [true, false] {
+            let summing = Session(stack("Sum", ["A", "B"], open: open, summing: true) + [Track(name: "C")])
+            await assertRefused(summing, "is a summing stack") { await StackList.flatten(at: 0, on: $0) }
+            try await assertRefused(summing, "is a summing stack") { try await self.change($0, stack: "Sum", add: ["C"]) }
+            let log = await summing.log
+            XCTAssertEqual(log, [])
+        }
+        let hidden = Session(stack("Drums", ["Kick"]) + stack("Bass", ["Sub"]))
+        await hidden.configure { $0.hidesRecordEnable = true }
+        await assertRefused(hidden, "Turn on Record Enable") { await StackList.flatten(at: 0, on: $0) }
+    }
+
+    // MARK: - Failures after the first change
+
+    func testAFailedRebuildIsUndone() async throws {
+        for isOpen in [true, false] {
+            let session = session(bass: isOpen)
+            await session.configure { $0.failing = ["create"] }
+            try await assertRefused(session, "The flatten was undone") { try await self.change($0, add: ["Audio 10"]) }
+        }
+        let stuck = session(bass: true)
+        await stuck.configure { $0.failing = ["create", "undo"] }
+        let result = try await change(stuck, add: ["Audio 10"])
+        XCTAssertTrue(result.message.contains("Choose Edit > Undo in Logic until 'Bass' is back"), result.message)
+        let unnamed = session(bass: true)
+        await unnamed.configure { $0.failing = ["name"] }
+        let renamed = try await change(unnamed, add: ["Audio 10"])
+        XCTAssertTrue(renamed.message.contains("The tracks were moved"), renamed.message)
+        let log = await unnamed.log
+        XCTAssertFalse(log.contains("undo"), "the tracks are where they should be")
+    }
+
+    func testAStackThatCannotBePutBackIsNamed() async throws {
+        let session = session()
+        await session.configure { $0.failing = ["flatten", "close Bass"] }
+        let result = try await change(session, add: ["Audio 10"])
+        XCTAssertTrue(result.message.contains("Stack 'Bass' was closed before"), result.message)
+    }
+
+    // MARK: - The user opens or closes another stack at any moment
+
+    /// Either the whole change happens or none of it, and no other track or stack is touched.
+    func testAnotherStackCanOpenOrCloseBeforeEveryStep() async throws {
+        for other in ["Drums", "Keys"] {
+            for wasOpen in [false, true] {
+                for step in 1...20 {
+                    for command in ["add", "remove", "flatten"] {
+                        let session = session(drums: other == "Drums" && wasOpen, bass: command == "remove", keys: other == "Keys" && wasOpen)
+                        let bass = try await index("Bass", in: session), last = try await index("Audio 10", in: session)
+                        let member = command == "remove" ? try await index("Audio 5", in: session) : 0
+                        let before = await session.picture
+                        await session.configure { session in
+                            session.user = (step + (command == "remove" ? 3 : 2), { $0.toggle(other) })
+                        }
+                        let result = switch command {
+                        case "add": await StackList.change(at: bass, adding: [last], removing: [], on: session)
+                        case "remove": await StackList.change(at: bass, adding: [], removing: [member], on: session)
+                        default: await StackList.flatten(at: bass, on: session)
+                        }
+                        let what = "\(command) \(other) open: \(wasOpen) step \(step): \(result.message)"
+                        for (name, members) in [("Drums", ["Audio 1", "Audio 2", "Audio 3"]), ("Keys", ["Audio 7", "Audio 8", "Audio 9"])] {
+                            let now = await session.members(of: name)
+                            XCTAssertEqual(now, members, what)
+                        }
+                        let now = await session.members(of: "Bass")
+                        if result.isSuccess {
+                            let expected = ["add": ["Audio 4", "Audio 5", "Audio 6", "Audio 10"], "remove": ["Audio 4", "Audio 6"]][command]
+                            XCTAssertEqual(now, expected, what)
+                        } else {
+                            XCTAssertEqual(now, ["Audio 4", "Audio 5", "Audio 6"], what)
+                            let after = await session.picture
+                            XCTAssertEqual(after["Bass"] != nil, before["Bass"] != nil, "Bass is open or closed as before. " + what)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
