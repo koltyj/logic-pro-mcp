@@ -129,6 +129,61 @@ final class RowPressTests: XCTestCase {
         XCTAssertFalse(RowControl.inputMonitoring.matches(control(kAXButtonRole)))
     }
 
+    /// A header as Logic shows it, with the name also in its name field.
+    private func row(_ label: String, _ name: String, selected: Bool? = false) -> AXSnapshot {
+        var row = control(kAXLayoutItemRole, label)
+        row.children = [control(kAXTextFieldRole, name)]
+        row.isSelected = selected
+        return row
+    }
+
+    /// Only the number of selected rows was compared when the server did not know a language's quotes.
+    func testTheWrongSelectedTrackIsNoticedInEveryLanguage() {
+        let labels: [(String, (Int, String) -> String)] = [
+            ("English", { "Track \($0) “\($1)”" }), ("German", { "Spur \($0) „\($1)“" }), ("French", { "Piste \($0) « \($1) »" }),
+            ("Swedish", { "Spår \($0) ”\($1)”" }), ("no quotes", { "\($0) \($1)" }),
+        ]
+        for (language, label) in labels {
+            func rows(_ selected: Set<Int>, unread: Int? = nil) -> [AXSnapshot] {
+                ["Bass", "Keys", "Vox"].enumerated().map { row(label($0 + 1, $1), $1, selected: $0 == unread ? nil : selected.contains($0)) }
+            }
+            let bass = TrackID(label: label(1, "Bass"), name: "Bass"), vox = TrackID(label: label(3, "Vox"), name: "Vox")
+            XCTAssertTrue(TrackID.isSelection([bass], in: rows([0])), language)
+            XCTAssertFalse(TrackID.isSelection([bass], in: rows([1])), language)
+            XCTAssertTrue(TrackID.isSelection([bass, vox], in: rows([0, 2])), language)
+            XCTAssertFalse(TrackID.isSelection([bass, vox], in: rows([0, 1])), language)
+            XCTAssertFalse(TrackID.isSelection([bass], in: rows([0, 1])), language)
+            XCTAssertFalse(TrackID.isSelection([bass], in: rows([0], unread: 1)), "a row that does not say, \(language)")
+            XCTAssertTrue(bass.isShown(by: rows([])[0]), language)
+            XCTAssertFalse(bass.isShown(by: rows([])[1]), language)
+        }
+    }
+
+    func testTwoTracksThatCannotBeToldApartAreRefused() {
+        func rows(_ label: (Int) -> String) -> [AXSnapshot] { [row(label(1), "Audio", selected: true), row(label(2), "Audio")] }
+        let french = { (number: Int) in "Piste \(number) « Audio »" }, english = { (number: Int) in "Track \(number) “Audio”" }
+        XCTAssertFalse(TrackID.isSelection([TrackID(label: french(1), name: "Audio")], in: rows(french)))
+        XCTAssertFalse(TrackID.isSelection([TrackID(label: french(2), name: "Audio")], in: rows(french)))
+        XCTAssertTrue(TrackID.isSelection([TrackID(label: english(1), name: "Audio")], in: rows(english)))
+        XCTAssertFalse(TrackID.isSelection([TrackID(label: english(2), name: "Audio")], in: rows(english)))
+    }
+
+    func testGermanLabelsHoldTheTrackNumber() {
+        XCTAssertFalse(TrackID(label: "Spur 5 „Bass“", name: "Bass").fits("Spur 6 „Bass“"))
+    }
+
+    func testTheProjectIsCheckedBeforeTheLastWayToo() async {
+        let screen = Screen([("Bass", "arrow")])
+        screen.isReachable = false
+        var checks = 0
+        let outcome = await set(screen, ready: {
+            checks += 1
+            return checks > 8 ? "The project changed." : nil
+        }, strip: { isAnyStrip in isAnyStrip && screen.press(0) })
+        XCTAssertEqual(outcome, .notSent("The project changed."))
+        XCTAssertEqual(screen.clicked, [])
+    }
+
     func testATrackIsKnownByItsNumberAndName() {
         let bass = TrackID(label: "Track 5 “Bass”, mute", name: "Bass")
         XCTAssertEqual(bass, TrackID(number: 5, name: "Bass"))

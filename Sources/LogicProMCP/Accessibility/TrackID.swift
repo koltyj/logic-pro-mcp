@@ -9,7 +9,7 @@ struct TrackID: Hashable {
     init(label: String?, name: String) {
         self.name = name
         var prefix: String?
-        for (open, close) in [("“", "”"), ("「", "」"), ("\"", "\"")] where prefix == nil {
+        for (open, close) in [("“", "”"), ("「", "」"), ("\"", "\""), ("„", "“"), ("«", "»"), ("‹", "›"), ("‘", "’"), ("『", "』")] where prefix == nil {
             guard let label, let quoted = label.range(of: open + name + close) else { continue }
             prefix = String(label[..<quoted.lowerBound]) + open
         }
@@ -21,8 +21,29 @@ struct TrackID: Hashable {
         self.name = name
     }
 
-    /// Whether a row with this label can be this track. Its name still has to be compared.
+    /// Whether a row with this label can be this track. Always true without a prefix, so the name has
+    /// to be compared as well: see `isShown(by:)`.
     func fits(_ label: String?) -> Bool {
         prefix.map { label?.hasPrefix($0 + name) == true } ?? true
+    }
+
+    func isShown(by row: AXSnapshot) -> Bool {
+        AXValueExtractors.trackName(in: row) == name && fits(row.description)
+    }
+
+    /// Where these tracks are. Nil when one is missing or fits more than one row.
+    static func positions(of tracks: [TrackID], in rows: [TrackID]) -> [Int]? {
+        let found = tracks.compactMap { track -> Int? in
+            let fits = rows.indices.filter { rows[$0] == track }
+            return fits.count == 1 ? fits[0] : nil
+        }
+        return found.count == tracks.count ? found : nil
+    }
+
+    /// Whether exactly the rows of these tracks are selected. A row that does not say counts as selected.
+    static func isSelection(_ tracks: [TrackID], in rows: [AXSnapshot]) -> Bool {
+        let ids = rows.compactMap { row in AXValueExtractors.trackName(in: row).map { TrackID(label: row.description, name: $0) } }
+        guard ids.count == rows.count, let wanted = positions(of: tracks, in: ids) else { return false }
+        return Set(wanted) == Set(rows.indices.filter { AXValueExtractors.rowSelection(rows[$0]) ?? true })
     }
 }
