@@ -243,9 +243,14 @@ struct TrackDispatcher {
         guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(result.message.utf8)) else {
             return .failure("Could not read the track list")
         }
+        return .success(await remember(tracks, router: router, cache: cache))
+    }
+
+    /// Put a list read from Logic into the cache. Returns it with the remembered colors.
+    static func remember(_ tracks: [TrackState], router: ChannelRouter, cache: StateCache) async -> [TrackState] {
         // Remembered colors belong to one project.
         if await cache.hasAssignedColors { await noteProject(router: router, cache: cache) }
-        return .success(await cache.updateTracks(tracks))
+        return await cache.updateTracks(tracks)
     }
 
     private static func error(_ message: String) -> CallTool.Result {

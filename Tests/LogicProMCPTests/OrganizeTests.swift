@@ -746,17 +746,18 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertEqual(calls, ["track.get_tracks"])
     }
 
-    func testUnconfirmedClosureDoesNotClaimTheStacksClosed() async {
-        let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav")])
+    func testAFailedClosureStopsAndDoesNotClaimTheStacksClosed() async {
+        let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav")], failing: "track.close_stacks")
         let (router, cache) = await setUp(channel)
         let result = await organize(params: [:], router: router, cache: cache, open: true)
-        XCTAssertTrue(result.isError == true && text(result).contains("still open"), text(result))
+        XCTAssertTrue(result.isError == true && text(result).contains("Some stacks may be closed"), text(result))
         XCTAssertFalse(text(result).contains("Closed existing stacks"))
         XCTAssertFalse(text(result).contains("Nothing changed."))
         let calls = await channel.calls.map(\.operation)
-        XCTAssertEqual(calls, ["track.close_stacks", "track.get_tracks"])
+        XCTAssertEqual(calls, ["track.close_stacks"])
     }
 
+    /// The indices came from a second read, which could catch a list that Logic was still changing.
     func testRecoveryCallOnlyClosesStacksAndReturnsNewIndices() async {
         var drums = track(0, "Drums")
         drums.isStack = true
@@ -773,7 +774,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertTrue(text(result).contains("Closed existing stacks."), text(result))
         XCTAssertTrue(text(result).contains("1 Vox.wav"), text(result))
         let calls = await channel.calls.map(\.operation)
-        XCTAssertEqual(calls, ["track.close_stacks", "track.get_tracks"])
+        XCTAssertEqual(calls, ["track.close_stacks"])
     }
 
     func testExactSwapsAndChainsAreAllowed() async {
@@ -952,7 +953,7 @@ private actor FakeLogicChannel: Channel {
             tracks.removeAll { openMembers.contains($0.name) && !$0.isStack }
             openMembers.removeAll()
             reindex()
-            return .success("ok")
+            return .success(String(decoding: try! JSONEncoder().encode(tracks), as: UTF8.self))
         case "track.create_stack":
             let rows = (params["indices"] ?? "").split(separator: ",").compactMap { Int($0) }
             guard let top = rows.min() else { return .success("ok") }
