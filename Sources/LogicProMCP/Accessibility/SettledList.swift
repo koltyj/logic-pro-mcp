@@ -29,7 +29,7 @@ enum SettledList {
     /// is hidden, never fits, so a list that stays the same for a second counts too. All reads together
     /// get `seconds`; `read` is told how many are left. A failed read is tried again, unless it timed out.
     static func wait<Element>(
-        seconds: Double = 15, isolation: isolated (any Actor)? = #isolation, now: () -> Date = { Date() },
+        seconds: Double = 15, now: () -> Date = { Date() },
         read: (_ secondsLeft: Double) -> Result<[Element], AXFailure>, row: (Element) -> Row, pause: (Double) async -> Void
     ) async -> Result<[Element], AXFailure> {
         let deadline = now().addingTimeInterval(seconds)
