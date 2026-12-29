@@ -674,10 +674,12 @@ actor AccessibilityChannel: Channel {
 
     /// The track list after a stack was opened, closed, made or removed.
     private static func settledRows() async -> Result<[(row: AXSnapshot, id: TrackID)], AXFailure> {
-        await SettledList.wait(read: { bounded(identifiedRows) }, row: { found in
-            let arrow = found.row.children.first { $0.role == kAXDisclosureTriangleRole }
-            return .init(label: found.row.description, isOpen: arrow.map { ($0.value as? NSNumber)?.intValue == 1 })
-        }, pause: { try? await Task.sleep(for: .seconds($0)) })
+        await SettledList.wait(read: { bounded(identifiedRows) }, row: settledRow, pause: { try? await Task.sleep(for: .seconds($0)) })
+    }
+
+    private static func settledRow(_ found: (row: AXSnapshot, id: TrackID)) -> SettledList.Row {
+        let arrow = found.row.children.first { $0.role == kAXDisclosureTriangleRole }
+        return .init(label: found.row.description, isOpen: arrow.map { ($0.value as? NSNumber)?.intValue == 1 })
     }
 
     private static func trackIDs(at indices: [Int]) async -> Result<[TrackID], AXFailure> {
@@ -1130,6 +1132,7 @@ actor AccessibilityChannel: Channel {
             find: { Self.row(of: track).flatMap(control.find) },
             state: { AXValueExtractors.toggleState(AXHelpers.getValue($0.element)) },
             pressStrip: { Self.pressStrip(control, of: track, to: wanted, isAnyStrip: $0) },
+            isSettled: { (try? Self.bounded(Self.identifiedRows).get()).map { SettledList.matchesArrows($0.map(Self.settledRow)) } ?? false },
             comeForward: {
                 guard await ProcessUtils.ensureLogicFrontmost() else { return "could not bring Logic Pro to the front" }
                 return await ProjectWindow.writeError()
@@ -1297,21 +1300,37 @@ actor AccessibilityChannel: Channel {
 
     /// Press the button on the track's Mixer strip. Matching the strips takes a while, so the strip's name
     /// and the button's state are read again last. Unless `isAnyStrip`, no other strip may have the name.
-    private static func pressStrip(_ control: RowControl, of track: TrackID, to wanted: Bool, isAnyStrip: Bool) -> Bool {
-        let button = AXReadBudget.search { () -> AXUIElement? in
-            guard case .success(let found) = identifiedRows(), let row = TrackID.positions(of: [track], in: found.map(\.id))?.first,
-                  case .matched(let area, let strips) = matchMixer(found.map(\.row)), let strip = strips[row] else { return nil }
-            if !isAnyStrip {
-                let same = AXHelpers.getChildren(area).filter { AXLogicProElements.stripName($0) == track.name }
-                guard same.count == 1, found.filter({ $0.id.name == track.name }).count == 1 else { return nil }
+    /// A flattened stack leaves its strip behind, without the stack button, so stacks are only compared with stacks.
+    private static func pressStrip(_ control: RowControl, of track: TrackID, to wanted: Bool, isAnyStrip: Bool) -> RowPress.Strip {
+        let button = bounded { () -> Result<AXUIElement?, AXFailure> in
+            let later = AXFailure("The Mixer does not follow the track list yet")
+            guard case .success(let found) = identifiedRows(), let row = TrackID.positions(of: [track], in: found.map(\.id))?.first else {
+                return .failure(later)
             }
-            guard let button = AXLogicProElements.stripButton(strip, control.stripLabel),
-                  let parent: AXUIElement = AXHelpers.getAttribute(button, kAXParentAttribute), CFEqual(parent, strip),
+            let area: AXUIElement, strips: [AXUIElement?]
+            switch matchMixer(found.map(\.row)) {
+            case .closed: return .success(nil)
+            case .mismatched: return .failure(later)
+            case .matched(let mixer, let matched): (area, strips) = (mixer, matched)
+            }
+            let isStack = AXValueExtractors.stackState(found[row].row) == true
+            let isTwin = found.contains { $0.id != track && $0.id.name == track.name && (AXValueExtractors.stackState($0.row) == true) == isStack }
+            let same = AXHelpers.getChildren(area).filter {
+                AXLogicProElements.stripName($0) == track.name && AXLogicProElements.isStackStrip($0) == isStack
+            }
+            if !isAnyStrip, isTwin || same.count > 1 { return .success(nil) }
+            guard let strip = strips[row] else { return isAnyStrip ? .success(nil) : .failure(later) }
+            guard let button = AXLogicProElements.stripButton(strip, control.stripLabel) else { return .success(nil) }
+            guard let parent: AXUIElement = AXHelpers.getAttribute(button, kAXParentAttribute), CFEqual(parent, strip),
                   let value = AXHelpers.getValue(button) as? String, AXLabels.onState.matches(value) != wanted,
-                  AXLogicProElements.stripName(strip) == track.name else { return nil }
-            return button
+                  AXLogicProElements.stripName(strip) == track.name else { return .failure(later) }
+            return .success(button)
         }
-        return button.map { AXHelpers.performAction($0, kAXPressAction) } ?? false
+        switch button {
+        case .failure: return .later
+        case .success(nil): return .unavailable
+        case .success(let button?): return AXHelpers.performAction(button, kAXPressAction) ? .pressed : .later
+        }
     }
 
     static func hasOpenStacks() async -> Bool? {
