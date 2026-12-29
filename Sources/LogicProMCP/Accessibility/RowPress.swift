@@ -14,6 +14,14 @@ enum RowPress {
         var isSet: Bool { self == .already || self == .done }
     }
 
+    enum Strip {
+        case pressed
+        /// The Mixer does not follow the track list yet. It does a moment later.
+        case later
+        /// The Mixer is closed, or another strip has the same name.
+        case unavailable
+    }
+
     static let unreachable = "something is covering it; close that and try again"
 
     /// - Parameters:
@@ -21,22 +29,24 @@ enum RowPress {
     ///   - find: the control in the row that shows this track now.
     ///   - pressStrip: press the same control on the track's Mixer strip. Logic handles that at once. A
     ///     click takes a moment to arrive, and the rows can move until then (measured on Logic 13).
-    ///     Returns whether it was pressed. With `isAnyStrip`, other strips may have the same name.
+    ///     With `isAnyStrip`, other strips may have the same name.
+    ///   - isSettled: whether the track list fits its arrows. Until then the places in it are old.
     ///   - comeForward: bring Logic to the front, which a click needs. Returns why it could not.
     ///   - reach: where to click, when the element at that point is this control in this track's row.
     static func set<Control>(
         to wanted: Bool, isolation: isolated (any Actor)? = #isolation,
         ready: () async -> String?, find: () -> Control?, state: (Control) -> Bool?,
-        pressStrip: (_ isAnyStrip: Bool) -> Bool, comeForward: () async -> String?,
+        pressStrip: (_ isAnyStrip: Bool) -> Strip, isSettled: () -> Bool, comeForward: () async -> String?,
         reach: (Control) -> CGPoint?, click: (CGPoint) -> Bool, reveal: (Control) -> Void,
         pause: (Double) async -> Void
     ) async -> Outcome {
         var problem = unreachable
         var isSent = false
-        /// A stack that opens moves the rows a moment after its arrow turns, so a click waits until the
-        /// control is in the same place twice.
+        /// A stack that opens moves the rows a moment after its arrow turns, so a click waits until the list
+        /// is settled and the control is in the same place twice. Some lists never fit their arrows.
         var last: CGPoint?
-        for attempt in 0..<8 where !isSent {
+        var repeats = 0
+        for attempt in 0..<15 where !isSent {
             if attempt > 0 { await pause(0.1) }
             if let failure = await ready() { return .notSent(failure) }
             guard let control = find() else {
@@ -48,21 +58,26 @@ enum RowPress {
                 continue
             }
             if isOn == wanted { return .already }
-            if pressStrip(false) {
+            switch pressStrip(false) {
+            case .pressed:
                 isSent = true
                 continue
+            case .later where attempt < 5: continue
+            case .later, .unavailable: break
             }
             if let failure = await comeForward() { return .notSent(failure) }
 
             // Nothing from here to the click waits.
             problem = unreachable
+            let settled = isSettled()
             guard let control = find(), state(control) == !wanted else { continue }
             guard let point = reach(control) else {
                 last = nil
                 reveal(control)
                 continue
             }
-            if point == last {
+            repeats = point == last ? repeats + 1 : 0
+            if repeats >= (settled ? 1 : 5) {
                 guard click(point) else { return .notSent("the click could not be sent") }
                 isSent = true
             }
@@ -70,7 +85,7 @@ enum RowPress {
         }
         if !isSent, problem == unreachable {
             if let failure = await ready() { return .notSent(failure) }
-            isSent = pressStrip(true)
+            if case .pressed = pressStrip(true) { isSent = true }
         }
         guard isSent else { return .notSent(problem) }
         for _ in 0..<20 {

@@ -26,13 +26,13 @@ final class RowPressTests: XCTestCase {
     /// `strip` stands for the Mixer: it returns whether it pressed the track's own button.
     private func set(
         _ screen: Screen, _ wanted: Bool = true, ready: @escaping () -> String? = { nil }, comeForward: @escaping () -> Void = {},
-        pause: @escaping () -> Void = {}, strip: (Bool) -> Bool = { _ in false }
+        isSettled: @escaping () -> Bool = { true }, pause: @escaping () -> Void = {}, strip: (Bool) -> RowPress.Strip = { _ in .unavailable }
     ) async -> RowPress.Outcome {
         await RowPress.set(
             to: wanted, ready: { ready() },
             find: { screen.rows.firstIndex { $0.track == "Bass" } },
             state: { screen.isOn[screen.rows[$0].track + " " + screen.rows[$0].control] ?? false },
-            pressStrip: strip, comeForward: { comeForward(); return nil },
+            pressStrip: strip, isSettled: isSettled, comeForward: { comeForward(); return nil },
             reach: { screen.isReachable ? CGPoint(x: 0, y: $0) : nil },
             click: { screen.press(Int($0.y)) }, reveal: { _ in }, pause: { _ in pause() }
         )
@@ -76,10 +76,39 @@ final class RowPressTests: XCTestCase {
     func testTheMixerStripIsPressedFirstAndNothingIsClicked() async {
         let screen = Screen([("Drums", "arrow"), ("Bass", "arrow")])
         var isForward = false
-        let outcome = await set(screen, comeForward: { isForward = true }, strip: { isAnyStrip in !isAnyStrip && screen.press(1) })
+        let outcome = await set(screen, comeForward: { isForward = true }, strip: { isAnyStrip in !isAnyStrip && screen.press(1) ? .pressed : .unavailable })
         XCTAssertEqual(outcome, .done)
         XCTAssertEqual(screen.clicked, ["Bass arrow"])
         XCTAssertFalse(isForward, "Logic can stay in the background")
+    }
+
+    /// The strip is missing for a moment when another stack closes. The server clicked then, at an old place.
+    func testAMissingStripIsWaitedFor() async {
+        let screen = Screen([("Bass", "arrow")])
+        var isForward = false, asked = 0
+        let outcome = await set(screen, comeForward: { isForward = true }, strip: { _ in
+            asked += 1
+            guard asked == 3 else { return .later }
+            return screen.press(0) ? .pressed : .later
+        })
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(screen.clicked.count, 1)
+        XCTAssertFalse(isForward, "nothing was clicked")
+        let mismatched = Screen([("Bass", "arrow")])
+        let clicked = await set(mismatched, strip: { _ in .later })
+        XCTAssertEqual(clicked, .done, "a Mixer that never follows does not block the click")
+    }
+
+    /// Logic reports the old places for up to 0.23 seconds after an arrow turned.
+    func testAClickWaitsUntilTheListFitsItsArrows() async {
+        let screen = Screen([("Bass", "arrow")])
+        var waits = 0
+        let outcome = await set(screen, isSettled: { waits >= 3 }, pause: { waits += 1 })
+        XCTAssertEqual(outcome, .done)
+        XCTAssertGreaterThanOrEqual(waits, 3)
+        let empty = Screen([("Bass", "arrow")])
+        let never = await set(empty, isSettled: { false })
+        XCTAssertEqual(never, .done, "an empty stack never fits")
     }
 
     func testAClickWaitsUntilTheRowsStopMoving() async {
@@ -88,7 +117,7 @@ final class RowPressTests: XCTestCase {
         var places: [Int] = []
         let outcome = await RowPress.set(
             to: true, ready: { nil }, find: { screen.rows.firstIndex { $0.track == "Bass" } },
-            state: { screen.isOn[screen.rows[$0].track + " arrow"] ?? false }, pressStrip: { _ in false }, comeForward: { nil },
+            state: { screen.isOn[screen.rows[$0].track + " arrow"] ?? false }, pressStrip: { _ in .unavailable }, isSettled: { true }, comeForward: { nil },
             reach: { CGPoint(x: 0, y: $0) }, click: { places.append(Int($0.y)); return screen.press(Int($0.y)) }, reveal: { _ in },
             pause: { _ in
                 guard moves > 0 else { return }
@@ -104,10 +133,10 @@ final class RowPressTests: XCTestCase {
     func testAStripWithoutAUniqueNameIsOnlyUsedWhenTheRowCannotBeReached() async {
         let screen = Screen([("Bass", "arrow")])
         screen.isReachable = false
-        let outcome = await set(screen, strip: { isAnyStrip in isAnyStrip && screen.press(0) })
+        let outcome = await set(screen, strip: { isAnyStrip in isAnyStrip && screen.press(0) ? .pressed : .unavailable })
         XCTAssertEqual(outcome, .done)
         var used = false
-        _ = await set(Screen([("Drums", "arrow")]), strip: { _ in used = true; return true })
+        _ = await set(Screen([("Drums", "arrow")]), strip: { _ in used = true; return .pressed })
         XCTAssertFalse(used, "the track is not in the list")
     }
 
@@ -178,8 +207,8 @@ final class RowPressTests: XCTestCase {
         var checks = 0
         let outcome = await set(screen, ready: {
             checks += 1
-            return checks > 8 ? "The project changed." : nil
-        }, strip: { isAnyStrip in isAnyStrip && screen.press(0) })
+            return checks > 15 ? "The project changed." : nil
+        }, strip: { isAnyStrip in isAnyStrip && screen.press(0) ? .pressed : .unavailable })
         XCTAssertEqual(outcome, .notSent("The project changed."))
         XCTAssertEqual(screen.clicked, [])
     }
