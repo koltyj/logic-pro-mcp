@@ -233,13 +233,6 @@ final class SessionOrganizerTests: XCTestCase {
         XCTAssertNil(AXValueExtractors.trackNumber(fromHeaderDescription: nil))
     }
 
-    func testRebuildNumbersAccountForTheRemovedMainTrack() {
-        // FX is track 18 holding 19 and 20. Add Beat (1), remove Delay (20).
-        // Flattening deletes track 18, so 19 becomes 18.
-        XCTAssertEqual(SessionOrganizer.rebuildNumbers(stack: 18, contents: 19...20, adding: [1], removing: [20]), [1, 18])
-        XCTAssertNil(SessionOrganizer.rebuildNumbers(stack: 18, contents: 19...19, adding: [], removing: [19]))
-    }
-
     func testNewStackRowIsTheStackThatAppeared() {
         let before: [SessionOrganizer.StackRow] = [.init(index: 0, name: "Drums"), .init(index: 6, name: "Vocals")]
         let after: [SessionOrganizer.StackRow] = [
@@ -515,142 +508,21 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertEqual(calls.last?.params, ["use_selection": "true", "kind": "summing", "name": "Drums"])
     }
 
-    func testStackAddRebuildsAFolderStackByTrackNumber() async {
-        // Clap 1, closed stack Drums 2 holding Kick 3, Snare 4.
-        var drums = numbered(1, "Drums", 2)
-        drums.isStack = true
-        let start = [numbered(0, "Clap", 1), drums, numbered(2, "Snare", 4)]
-        // After flattening, Drums is gone and Kick shows up as track 2.
-        let flat = [numbered(0, "Clap", 1), numbered(1, "Kick", 2), numbered(2, "Snare", 3)]
-        let channel = FakeLogicChannel(tracks: start, stackContents: .init(first: 3, last: 3, taken: []), script: [start, start, flat])
-        let (router, cache) = await setUp(channel)
-
-        let result = await TrackDispatcher.handle(
-            command: "stack_add",
-            params: ["stack": .int(1), "indices": .array([.int(0)])],
-            router: router, cache: cache
-        )
-
-        XCTAssertFalse(result.isError == true, text(result))
-        let operations = await channel.calls.map(\.operation)
-        XCTAssertEqual(operations, [
-            "track.get_tracks", "track.read_stack", "track.get_tracks",
-            "track.flatten_stack", "track.get_tracks", "track.create_stack",
-        ])
-        let create = await channel.calls.last
-        XCTAssertEqual(create?.params, ["indices": "0,1", "kind": "folder", "name": "Drums"])
-    }
-
-    func testStackRemoveWorksOnTheLastFolderStack() async {
-        var toms = numbered(1, "Toms", 2)
-        toms.isStack = true
-        let open = [numbered(0, "Kick", 1), toms, numbered(2, "Tom 1", 3), numbered(3, "Tom 2", 4), numbered(4, "Tom 3", 5)]
-        let flat = [numbered(0, "Kick", 1), numbered(1, "Tom 1", 2), numbered(2, "Tom 2", 3), numbered(3, "Tom 3", 4)]
-        let channel = FakeLogicChannel(tracks: flat, stackContents: .init(first: 3, last: 5, taken: []), script: [open, open, flat])
-        let (router, cache) = await setUp(channel)
-        let result = await TrackDispatcher.handle(
-            command: "stack_remove", params: ["stack": .int(1), "indices": .array([.int(3)])], router: router, cache: cache
-        )
-        XCTAssertFalse(result.isError == true, text(result))
-        let create = await channel.calls.last
-        XCTAssertEqual(create?.params, ["indices": "1,3", "kind": "folder", "name": "Toms"], "Tom 2 leaves, the others stay")
-    }
-
-    func testStackAddKeepsEveryTrackOfAClosedLastStack() async {
-        var toms = numbered(1, "Toms", 2)
-        toms.isStack = true
-        let closed = [numbered(0, "Kick", 1), toms]
-        let flat = [numbered(0, "Kick", 1), numbered(1, "Tom 1", 2), numbered(2, "Tom 2", 3)]
-        let channel = FakeLogicChannel(tracks: flat, stackContents: .init(first: 3, last: 4, taken: []), script: [closed, closed, flat])
-        let (router, cache) = await setUp(channel)
-        let result = await TrackDispatcher.handle(
-            command: "stack_add", params: ["stack": .int(1), "indices": .array([.int(0)])], router: router, cache: cache
-        )
-        XCTAssertFalse(result.isError == true, text(result))
-        let create = await channel.calls.last
-        XCTAssertEqual(create?.params["indices"], "0,1,2")
-    }
-
-    private func stackAt(_ id: Int, _ name: String, _ number: Int) -> TrackState {
-        var stack = numbered(id, name, number)
-        stack.isStack = true
-        return stack
-    }
-
-    /// The row from before the stack was counted was flattened, whatever had moved there since.
-    func testTheStackIsFoundAgainAfterItWasCounted() async {
-        let before = [stackAt(0, "Outer", 1), stackAt(1, "Inner", 2), numbered(2, "Tom 1", 3), numbered(3, "Tom 2", 4),
-                      stackAt(4, "Keys", 5), numbered(5, "Piano", 6), numbered(6, "Organ", 7), numbered(7, "Vox", 8)]
-        // "Inner" stayed closed, so its tracks are gone and every later row moved up.
-        let moved = [stackAt(0, "Outer", 1), stackAt(1, "Inner", 2), stackAt(2, "Keys", 5),
-                     numbered(3, "Piano", 6), numbered(4, "Organ", 7), numbered(5, "Vox", 8)]
-        let replaced = [stackAt(0, "Outer", 1), stackAt(1, "Drums", 5), numbered(2, "Vox", 8)]
-        for (after, expected) in [(moved, "2"), (replaced, nil)] as [([TrackState], String?)] {
-            let channel = FakeLogicChannel(tracks: after, failing: "track.create_stack",
-                                           stackContents: .init(first: 6, last: 7, taken: []), script: [before, after])
+    /// The channel does a stack change as one operation, so the project and the tracks stay the same throughout.
+    func testStackCommandsAreOneOperation() async {
+        for (command, params, expected) in [
+            ("stack_add", ["stack": .int(4), "indices": .array([.int(1), .int(2)])], ["index": "4", "adding": "1,2"]),
+            ("stack_remove", ["stack": .int(4), "indices": .array([.int(5)])], ["index": "4", "removing": "5"]),
+            ("flatten_stack", ["index": .int(4)], ["index": "4"]),
+        ] as [(String, [String: Value], [String: String])] {
+            let channel = FakeLogicChannel(tracks: [])
             let (router, cache) = await setUp(channel)
-            _ = await TrackDispatcher.handle(
-                command: "stack_remove", params: ["stack": .int(4), "indices": .array([.int(5)])], router: router, cache: cache
-            )
-            let flattened = await channel.calls.first { $0.operation == "track.flatten_stack" }
-            XCTAssertEqual(flattened?.params["index"], expected)
-            if expected != nil {
-                XCTAssertEqual(flattened?.params["number"], "5")
-                XCTAssertEqual(flattened?.params["name"], "Keys")
-            }
-        }
-    }
-
-    func testStackAddRefusesATrackThatIsInAStackAlready() async {
-        let open = [stackAt(0, "Drums", 1), numbered(1, "Kick", 2), stackAt(2, "Keys", 3), numbered(3, "Piano", 4), numbered(4, "Organ", 5)]
-        let channel = FakeLogicChannel(tracks: open, stackContents: .init(first: 2, last: 2, taken: [5]))
-        let (router, cache) = await setUp(channel)
-        let result = await TrackDispatcher.handle(
-            command: "stack_add", params: ["stack": .int(0), "indices": .array([.int(4)])], router: router, cache: cache
-        )
-        XCTAssertTrue(result.isError == true, text(result))
-        XCTAssertTrue(text(result).contains("Track 4 ('Organ') is already in a stack"), text(result))
-        let operations = await channel.calls.map(\.operation)
-        XCTAssertFalse(operations.contains("track.flatten_stack"))
-    }
-
-    /// The track list is read again before the count, so another stack can be in that row by then.
-    func testTheCountOfAnotherStackIsNotUsed() async {
-        let tracks = [stackAt(0, "Drums", 1), numbered(1, "Kick", 2), numbered(2, "Snare", 3), stackAt(3, "Keys", 4), numbered(4, "Piano", 5)]
-        let channel = FakeLogicChannel(tracks: tracks, stackContents: .init(first: 2, last: 5, taken: []))
-        let (router, cache) = await setUp(channel)
-        let result = await TrackDispatcher.handle(
-            command: "stack_remove", params: ["stack": .int(3), "indices": .array([.int(4)])], router: router, cache: cache
-        )
-        XCTAssertTrue(result.isError == true, text(result))
-        let operations = await channel.calls.map(\.operation)
-        XCTAssertFalse(operations.contains("track.flatten_stack"))
-    }
-
-    /// Refused calls used to close every stack first and could leave one closed.
-    func testARefusedStackChangeTouchesNoOtherStack() async {
-        let open = [stackAt(0, "Drums", 1), numbered(1, "Kick", 2), numbered(2, "Clap", 3)]
-        for command in ["stack_add", "stack_remove"] {
-            let channel = FakeLogicChannel(tracks: open, failing: "track.read_stack")
-            let (router, cache) = await setUp(channel)
-            let result = await TrackDispatcher.handle(
-                command: command, params: ["stack": .int(0), "indices": .array([.int(1)])], router: router, cache: cache
-            )
-            XCTAssertTrue(result.isError == true)
+            let result = await TrackDispatcher.handle(command: command, params: params, router: router, cache: cache)
+            XCTAssertFalse(result.isError == true, text(result))
             let calls = await channel.calls
-            XCTAssertEqual(calls.map(\.operation), ["track.get_tracks", "track.read_stack"], command)
-            XCTAssertEqual(calls.last?.params["name"], "Drums")
+            XCTAssertEqual(calls.map(\.operation), [command == "flatten_stack" ? "track.flatten_stack" : "track.change_stack"])
+            XCTAssertEqual(calls.first?.params, expected)
         }
-    }
-
-    /// Only the channel can open a closed stack to prove what it is, so nothing refuses before it.
-    func testFlattenIsLeftToTheChannelWhichProvesTheStack() async {
-        let channel = FakeLogicChannel(tracks: [stackAt(0, "Drums", 1), stackAt(1, "Bass", 5)], failing: "track.flatten_stack")
-        let (router, cache) = await setUp(channel)
-        let result = await TrackDispatcher.handle(command: "flatten_stack", params: ["index": .int(0)], router: router, cache: cache)
-        XCTAssertTrue(result.isError == true)
-        let operations = await channel.calls.map(\.operation)
-        XCTAssertEqual(operations, ["track.flatten_stack"])
     }
 
     func testOrganizeRecordsColorsUnderTheNewNamesAndColorsTheRealStackRow() async {
@@ -1022,7 +894,6 @@ private actor FakeLogicChannel: Channel {
     private var tracks: [TrackState]
     private(set) var writeProjects: [String] = []
     private var openMembers = Set<String>()
-    private let stackContents: StackList.Contents?
     private let failing: String?
     private let failReadback: Bool
     /// Track lists to return from successive reads, for flows whose Logic-side
@@ -1033,11 +904,10 @@ private actor FakeLogicChannel: Channel {
     /// Whether Logic recorded the color, or nil when that cannot be read.
     private let colorChanged: Bool?
 
-    init(tracks: [TrackState], failing: String? = nil, stackContents: StackList.Contents? = nil,
+    init(tracks: [TrackState], failing: String? = nil,
          script: [[TrackState]] = [], selected: [Int] = [], failReadback: Bool = false,
          colorChanged: Bool? = true) {
         self.tracks = tracks
-        self.stackContents = stackContents
         self.failing = failing
         self.failReadback = failReadback
         self.script = script
@@ -1077,8 +947,6 @@ private actor FakeLogicChannel: Channel {
             let rows = params["indices"].map { $0.split(separator: ",").compactMap { Int($0) } } ?? selected
             let changed = colorChanged.map { ",\"changed\":\($0)" } ?? ""
             return .unverified("{\"tracks\":\(rows),\"color\":\(params["color"] ?? "0")\(changed)}")
-        case "track.read_stack":
-            return .success(String(decoding: try! JSONEncoder().encode(stackContents), as: UTF8.self))
         case "track.close_stacks":
             if failing == "close_new_stacks" && !openMembers.isEmpty { return .error("Stack stayed open") }
             tracks.removeAll { openMembers.contains($0.name) && !$0.isStack }

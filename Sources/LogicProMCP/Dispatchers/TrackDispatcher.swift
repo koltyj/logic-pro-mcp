@@ -149,13 +149,10 @@ struct TrackDispatcher {
             case .success(let parsed): indices = parsed
             case .failure(let message): return error(message)
             }
-            return await changeStackMembers(
-                stack: stack,
-                adding: command == "stack_add" ? indices : [],
-                removing: command == "stack_remove" ? indices : [],
-                router: router,
-                cache: cache
-            )
+            let result = await router.route(operation: "track.change_stack", params: [
+                "index": String(stack), command == "stack_add" ? "adding" : "removing": indices.map(String.init).joined(separator: ","),
+            ])
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         default:
             return CallTool.Result(
@@ -249,93 +246,6 @@ struct TrackDispatcher {
         // Remembered colors belong to one project.
         if await cache.hasAssignedColors { await noteProject(router: router, cache: cache) }
         return .success(await cache.updateTracks(tracks))
-    }
-
-    /// Logic has no command that moves a track into or out of a stack, so this
-    /// flattens the folder stack and stacks the new set of tracks again. It works
-    /// in Logic's track numbers, which stay put while stacks open and close.
-    /// Summing stacks are refused: they would come back as folder stacks.
-    private static func changeStackMembers(
-        stack: Int,
-        adding: [Int],
-        removing: [Int],
-        router: ChannelRouter,
-        cache: StateCache
-    ) async -> CallTool.Result {
-        let before: [TrackState]
-        switch await refreshTracks(router: router, cache: cache) {
-        case .success(let fresh): before = fresh
-        case .failure(let message): return error(message)
-        }
-        guard before.indices.contains(stack), before[stack].isStack, let stackNumber = before[stack].number else {
-            return error("Track \(stack) is not a track stack")
-        }
-        if let bad = (adding + removing).first(where: { !before.indices.contains($0) || $0 == stack || before[$0].number == nil }) {
-            return error("Track \(bad) cannot be moved in or out of stack \(stack)")
-        }
-        if let nested = adding.first(where: { before[$0].isStack }) {
-            return error("Track \(nested) is a stack, and this command does not work with stacks inside stacks. To move tracks from it, open it in Logic, read logic://tracks for their indices, and try again.")
-        }
-        let addNumbers = adding.compactMap { before[$0].number }
-        let removeNumbers = removing.compactMap { before[$0].number }
-
-        // A refusal here leaves every stack open or closed as it was.
-        let read = await router.route(operation: "track.read_stack", params: [
-            "index": String(stack), "number": String(stackNumber), "name": before[stack].name,
-            "adding": addNumbers.map(String.init).joined(separator: ","),
-        ])
-        guard read.isSuccess else { return error(read.message) }
-        guard let contents = try? JSONDecoder().decode(StackList.Contents.self, from: Data(read.message.utf8)),
-              contents.first == stackNumber + 1, contents.first <= contents.last else {
-            return error("Could not count the tracks in stack \(stack)")
-        }
-        let members = contents.first...contents.last
-        func row(_ number: Int) -> String {
-            before.firstIndex { $0.number == number }.map { "Track \($0) ('\(before[$0].name)')" } ?? "Track number \(number)"
-        }
-        if let outsider = removeNumbers.first(where: { !members.contains($0) }) {
-            return error("\(row(outsider)) is not in stack \(stack). Open the stack in Logic and read logic://tracks for the indices of its tracks.")
-        }
-        if let taken = contents.taken.first {
-            return error("\(row(taken)) is already in a stack. Take it out with stack_remove first.")
-        }
-        guard let newNumbers = SessionOrganizer.rebuildNumbers(
-            stack: stackNumber, contents: members, adding: addNumbers, removing: removeNumbers
-        ) else {
-            return error("That would leave stack \(stack) empty. Use flatten_stack to remove the stack.")
-        }
-        let reopened: [TrackState]
-        switch await refreshTracks(router: router, cache: cache) {
-        case .success(let fresh): reopened = fresh
-        case .failure(let message): return error("\(message) Nothing was changed.")
-        }
-        guard let stackRow = reopened.firstIndex(where: {
-            $0.isStack && $0.number == stackNumber && $0.name == before[stack].name
-        }) else {
-            return error("Stack \(stack) ('\(before[stack].name)') is no longer where it was, so nothing was changed. Read logic://tracks and try again.")
-        }
-        let flattened = await router.route(operation: "track.flatten_stack", params: [
-            "index": String(stackRow), "number": String(stackNumber), "name": before[stack].name,
-        ])
-        guard flattened.isSuccess else { return error(flattened.message) }
-        let loose: [TrackState]
-        switch await refreshTracks(router: router, cache: cache) {
-        case .success(let fresh): loose = fresh
-        case .failure(let message): return error("Flattened stack \(stack) but could not read the tracks again: \(message)")
-        }
-        let rows = newNumbers.compactMap { number in loose.firstIndex { $0.number == number } }
-        guard rows.count == newNumbers.count else {
-            return error("Flattened stack \(stack) but could not find all of its tracks again. They are loose, in their original order.")
-        }
-        let created = await router.route(operation: "track.create_stack", params: [
-            "indices": rows.map(String.init).joined(separator: ","),
-            "kind": "folder",
-            "name": before[stack].name,
-        ])
-        guard created.isSuccess else {
-            return error("Flattened stack \(stack) but could not rebuild it (\(created.message)). Its tracks are now loose, in their original order.")
-        }
-        return CallTool.Result(content: [.text(created.message)], isError: false)
     }
 
     private static func error(_ message: String) -> CallTool.Result {

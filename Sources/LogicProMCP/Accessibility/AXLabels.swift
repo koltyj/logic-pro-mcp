@@ -87,6 +87,8 @@ enum AXLabels {
     static let solo = make("solo", ["Solo", "獨奏"])
     /// The button on a track stack's channel strip.
     static let trackStack = make("trackStack", ["track stack"])
+    /// Input Monitoring on a channel strip.
+    static let stripMonitoring = make("stripMonitoring", ["monitoring"])
     static let recordEnable = make("recordEnable", ["Record Enable"])
     static let record = make("record", ["Record", "錄音"])
     static let hasFocus = make("hasFocus", ["Has Focus", "包含焦點"])
@@ -117,7 +119,7 @@ enum AXLabels {
     static func label(forEnglishName name: String) -> AXLabel {
         let known: [AXLabel] = [
             controlBar, tracksHeader, tracksContents, mixer, volumeFader, pan, eq, masterStrip,
-            stereoOutStrip, bypass, onState, mute, solo, trackStack, recordEnable, record,
+            stereoOutStrip, bypass, onState, mute, solo, trackStack, stripMonitoring, recordEnable, record,
             hasFocus, play, stop, inputMonitoring, cycle, metronome, tempo, ok, replace,
         ]
         return known.first { $0.variants.first?.caseInsensitiveCompare(name) == .orderedSame }

@@ -282,14 +282,6 @@ enum AXLogicProElements {
         return AXReadBudget.search { search.find(in: AXHelpers.getChildren(window)) }
     }
 
-    /// Find a track header at a specific index (0-based).
-    static func findTrackHeader(at index: Int, in window: AXUIElement? = mainWindow()) -> AXUIElement? {
-        guard let headers = getTrackHeaders(in: window) else { return nil }
-        let rows = AXHelpers.getChildren(headers)
-        guard index >= 0 && index < rows.count else { return nil }
-        return rows[index]
-    }
-
     /// Every track header row with its controls, or nil when the track list was not found.
     static func trackRows(in window: AXUIElement? = mainWindow()) -> [AXSnapshot]? {
         getTrackHeaders(in: window).map {
@@ -342,12 +334,11 @@ enum AXLogicProElements {
     }
 
     /// Whether a strip belongs to a track stack: only those carry this button (measured on Logic 13).
-    static func isStackStrip(_ strip: AXUIElement) -> Bool { stackButton(strip) != nil }
+    static func isStackStrip(_ strip: AXUIElement) -> Bool { stripButton(strip, AXLabels.trackStack) != nil }
 
-    /// Opens or closes the stack.
-    static func stackButton(_ strip: AXUIElement) -> AXUIElement? {
+    static func stripButton(_ strip: AXUIElement, _ label: AXLabel) -> AXUIElement? {
         AXHelpers.getChildren(strip).first {
-            AXLabels.trackStack.matches(AXHelpers.getDescription($0)) && AXHelpers.getRole($0) == kAXButtonRole
+            label.matches(AXHelpers.getDescription($0)) && AXHelpers.getRole($0) == kAXButtonRole
         }
     }
 
@@ -444,51 +435,9 @@ enum AXLogicProElements {
 
     // MARK: - Track Controls
 
-    /// Find the mute control on a track header.
-    static func findTrackMuteButton(trackIndex: Int) -> AXUIElement? {
-        guard let header = findTrackHeader(at: trackIndex) else { return nil }
-        return findToggleByDescription(in: header, label: AXLabels.mute)
-            ?? AXHelpers.findDescendant(of: header, role: kAXButtonRole, title: "M")
-    }
-
-    /// Find the solo control on a track header.
-    static func findTrackSoloButton(trackIndex: Int) -> AXUIElement? {
-        guard let header = findTrackHeader(at: trackIndex) else { return nil }
-        return findToggleByDescription(in: header, label: AXLabels.solo)
-            ?? AXHelpers.findDescendant(of: header, role: kAXButtonRole, title: "S")
-    }
-
-    static func findTrackInputMonitorButton(trackIndex: Int) -> AXUIElement? {
-        guard let header = findTrackHeader(at: trackIndex) else { return nil }
-        return findToggleByDescription(in: header, label: AXLabels.inputMonitoring)
-    }
-
-    /// Find the record-arm control on a track header.
-    static func findTrackArmButton(trackIndex: Int) -> AXUIElement? {
-        guard let header = findTrackHeader(at: trackIndex) else { return nil }
-        return findToggleByDescription(in: header, label: AXLabels.recordEnable)
-            ?? findToggleByDescription(in: header, label: AXLabels.record)
-            ?? AXHelpers.findDescendant(of: header, role: kAXButtonRole, title: "R")
-    }
-
     /// Find the track name text field on a header.
-    static func findTrackNameField(trackIndex: Int, in window: AXUIElement?) -> AXUIElement? {
-        guard let header = findTrackHeader(at: trackIndex, in: window) else { return nil }
-        return AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 4)
+    static func findTrackNameField(in header: AXUIElement) -> AXUIElement? {
+        AXHelpers.findDescendant(of: header, role: kAXTextFieldRole, maxDepth: 4)
             ?? AXHelpers.findDescendant(of: header, role: kAXStaticTextRole, maxDepth: 4)
-    }
-
-    // MARK: - Helpers
-
-    private static func findToggleByDescription(
-        in element: AXUIElement, label: AXLabel
-    ) -> AXUIElement? {
-        if let checkbox = AXHelpers.findDescendant(
-            of: element, role: kAXCheckBoxRole, description: label, maxDepth: 4
-        ) {
-            return checkbox
-        }
-        let buttons = AXHelpers.findAllDescendants(of: element, role: kAXButtonRole, maxDepth: 4)
-        return buttons.first { label.isPrefix(of: AXHelpers.getDescription($0)) }
     }
 }

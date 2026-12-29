@@ -256,6 +256,7 @@ enum SessionOrganizer {
     struct StackRow: Equatable, Sendable {
         let index: Int
         let name: String
+        var id: TrackID?
     }
 
     /// Row of the one stack header that appeared between two reads of the
@@ -311,15 +312,6 @@ enum SessionOrganizer {
             strip -= 1
         }
         return trackNames.indices.map { first[$0] == last[$0] ? first[$0] : nil }
-    }
-
-    /// Track numbers to stack again after flattening stack `stack` (which
-    /// deletes its main track, so every later number drops by one).
-    /// Nil when nothing would be left in the stack.
-    static func rebuildNumbers(stack: Int, contents: ClosedRange<Int>, adding: [Int], removing: [Int]) -> [Int]? {
-        let kept = Set(contents).union(adding).subtracting(removing)
-        guard !kept.isEmpty else { return nil }
-        return kept.sorted().map { $0 > stack ? $0 - 1 : $0 }
     }
 
     /// Palette swatches in color order (top row left to right, then the next

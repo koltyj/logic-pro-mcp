@@ -28,7 +28,7 @@
   | `logic://mixer` | `sends` is gone. `volume` and `pan` use the units set_volume and set_pan take, and `volumeDb` is new | `volume`, `volumeDb`, `pan`, `eqEnabled`, `plugins` |
   | `logic://project/info` | `bitDepth` is gone | `sampleRate`, `tempo`, `timeSignature`, `trackCount` |
   | `logic://system/health` and `health` | The OSC channel is gone from `channels` | |
-  | mute, solo, arm | `toggled` is now `muted`, `soloed` or `armed`, plus `changed` | |
+  | mute, solo, arm | `toggled` is now `muted`, `soloed` or `armed`. `name` and `changed` are new | |
   | set_tempo, set_volume, set_pan, set_master_volume, toggle_cycle, toggle_metronome | JSON is now a sentence that says what Logic shows | |
 
 - `logic_navigate` create_marker no longer takes a name. Logic supplies it.
@@ -51,8 +51,9 @@
 - `logic://transport/state` reads play, record, tempo and position from Logic 13's Control Bar.
 - Creating, duplicating and deleting tracks brings Logic to the front first, because Logic disables those menu commands in the background.
 - Undo and redo fall back to Cmd+Z and Shift+Cmd+Z when Logic's Edit menu is not in English. In English they are confirmed from the Edit menu.
-- flatten_stack, stack_add and stack_remove work only on a stack that is proven to be a folder stack. Flattening a summing stack removes only its grouping: the bus, plug-ins, fader, sends and routing stay, and one Undo restores the group. The only proof is the stack's own track header, checked again right before flattening. If that doesn't settle it, the commands say what to do next and change nothing. No other stack is opened or closed, and a refusal leaves the stack itself open or closed as it was. stack_add and stack_remove refuse stacks inside stacks.
+- flatten_stack, stack_add and stack_remove work only on a stack that is proven to be a folder stack. Flattening a summing stack removes only its grouping: the bus, plug-ins, fader, sends and routing stay, and one Undo restores the group. The only proof is the stack's own track header, checked again right before flattening. If that doesn't settle it, the commands say what to do next and change nothing. A refusal leaves every stack open or closed as it was. All three need the Mixer open, and refuse stacks inside stacks, also when a closed stack hides one. If a stack cannot be built again after it was flattened, the flatten is undone.
 - `logic://mixer` names strips by their name field. In a large project Logic described some strips with numbers, so 17 of 63 had wrong names, and set_master_volume could not find the master.
+- Opening or closing a stack in Logic while a command runs can no longer make the server press a button on another track. Logic reuses its buttons for other tracks at that moment, so the server now finds the track again by number and name right before each press, and presses the button in the Mixer when that is open. If a click has no visible effect, the answer says so instead of "nothing was changed". mute, solo and arm also answer with the track's name, are more than a second faster, and leave Logic in the background when the Mixer is open.
 - Closing stacks, mute, solo and arm work on tracks scrolled out of view. The server used to click where the track would have been. No click is sent when another app's window, such as a macOS permission prompt, is at that spot.
 - stack_add and stack_remove work on the last stack in the project.
 - Track duplicate works after a project was closed and another opened. Logic keeps showing the command as disabled until its menu is opened.
