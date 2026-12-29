@@ -193,6 +193,12 @@ enum AXValueExtractors {
         return !header.children.isEmpty && header.children.allSatisfy { $0.role != nil } ? false : nil
     }
 
+    /// Whether a stack is open, from its arrow. Absent for a track that is not a stack.
+    static func stackIsOpen(_ header: AXSnapshot) -> Reading<Bool> {
+        guard let arrow = header.children.first(where: { $0.role == kAXDisclosureTriangleRole }) else { return .absent }
+        return (arrow.value as? NSNumber).map { .value($0.intValue == 1) } ?? .failed
+    }
+
     /// Logic labels each track header "Track 19 “Reverb”".
     static func trackNumber(fromHeaderDescription description: String?) -> Int? {
         guard let description, description.hasPrefix("Track ") else { return nil }

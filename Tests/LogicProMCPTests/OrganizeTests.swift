@@ -782,6 +782,25 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         }
     }
 
+    func testACancelHidesTheMixerAgainButNeverAnotherProjects() async {
+        for isOurs in [true, false] {
+            let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Pad")])
+            let (router, cache) = await setUp(channel)
+            let original = testWindow(), later = isOurs ? original : testWindow("Another")
+            let work = Task {
+                await OrganizeDispatcher.handle(params: [:], router: router, cache: cache, readProject: {
+                    guard await channel.calls.contains(where: { $0.operation == "view.show_mixer" }) else { return .success(original) }
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return .success(later)
+                }, hasOpenStacks: { false }, isMixerClosed: { true })
+            }
+            let result = await work.value
+            XCTAssertTrue(result.isError == true, text(result))
+            let calls = await channel.calls.map(\.operation).filter { !$0.contains(".get_") }
+            XCTAssertEqual(calls, isOurs ? ["view.show_mixer", "view.hide_mixer"] : ["view.show_mixer"])
+        }
+    }
+
     /// The indices came from a second read, which could catch a list that Logic was still changing.
     func testRecoveryCallOnlyClosesStacksAndReturnsNewIndices() async {
         var drums = track(0, "Drums")

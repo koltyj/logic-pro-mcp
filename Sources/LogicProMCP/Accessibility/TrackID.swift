@@ -40,10 +40,10 @@ struct TrackID: Hashable {
         return found.count == tracks.count ? found : nil
     }
 
-    /// Whether exactly the rows of these tracks are selected. A row that does not say counts as selected.
+    /// Whether exactly the rows of these tracks are selected. A row that does not say is never what was wanted.
     static func isSelection(_ tracks: [TrackID], in rows: [AXSnapshot]) -> Bool {
         let ids = rows.compactMap { row in AXValueExtractors.trackName(in: row).map { TrackID(label: row.description, name: $0) } }
         guard ids.count == rows.count, let wanted = positions(of: tracks, in: ids) else { return false }
-        return Set(wanted) == Set(rows.indices.filter { AXValueExtractors.rowSelection(rows[$0]) ?? true })
+        return rows.indices.allSatisfy { AXValueExtractors.rowSelection(rows[$0]) == wanted.contains($0) }
     }
 }

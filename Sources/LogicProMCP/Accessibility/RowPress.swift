@@ -1,4 +1,5 @@
 import ApplicationServices
+import Foundation
 
 /// Presses a control of a track. A control that was found earlier can belong to another track by now, so
 /// it is found again after every wait, and nothing waits between finding it and the press.
@@ -88,9 +89,11 @@ enum RowPress {
             if case .pressed = pressStrip(true) { isSent = true }
         }
         guard isSent else { return .notSent(problem) }
-        for _ in 0..<20 {
+        let deadline = Date().addingTimeInterval(10)
+        for _ in 0..<20 where Date() < deadline {
             if find().flatMap(state) == wanted { return .done }
             await pause(0.1)
+            if Task.isCancelled { break }
         }
         return .unconfirmed
     }

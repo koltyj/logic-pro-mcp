@@ -57,6 +57,21 @@ final class RowPressTests: XCTestCase {
         XCTAssertEqual(screen.clicked.count, 1, "a click that may have worked is not repeated")
     }
 
+    /// The pause returns at once after a cancel, so 20 reads ran back to back.
+    func testACancelStopsTheReadsAfterAPress() async {
+        let (outcome, reads) = await Task {
+            var isPressed = false, reads = 0
+            let outcome = await RowPress.set(
+                to: true, ready: { nil }, find: { if isPressed { reads += 1 }; return 0 }, state: { _ in false },
+                pressStrip: { _ in isPressed = true; return .pressed }, isSettled: { true }, comeForward: { nil },
+                reach: { _ in nil }, click: { _ in false }, reveal: { _ in }, pause: { _ in withUnsafeCurrentTask { $0?.cancel() } }
+            )
+            return (outcome, reads)
+        }.value
+        XCTAssertEqual(outcome, .unconfirmed)
+        XCTAssertEqual(reads, 1)
+    }
+
     func testNothingIsClickedWhenTheTrackIsGoneOrCovered() async {
         let gone = Screen([("Drums", "arrow")])
         let missing = await set(gone)
@@ -183,6 +198,7 @@ final class RowPressTests: XCTestCase {
             XCTAssertFalse(TrackID.isSelection([bass, vox], in: rows([0, 1])), language)
             XCTAssertFalse(TrackID.isSelection([bass], in: rows([0, 1])), language)
             XCTAssertFalse(TrackID.isSelection([bass], in: rows([0], unread: 1)), "a row that does not say, \(language)")
+            XCTAssertFalse(TrackID.isSelection([bass], in: rows([], unread: 0)), "the wanted row does not say, \(language)")
             XCTAssertTrue(bass.isShown(by: rows([])[0]), language)
             XCTAssertFalse(bass.isShown(by: rows([])[1]), language)
         }
