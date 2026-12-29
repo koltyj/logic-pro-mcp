@@ -124,6 +124,7 @@ actor AccessibilityChannel: Channel {
             return setTransport("Mixer", what: "Mixer", to: nil)
         case "view.show_mixer":
             let result = setTransport("Mixer", what: "Mixer", to: true)
+            guard result.isSuccess else { return result }
             // Its strips appear a moment later.
             _ = await AXHelpers.poll(seconds: 3) { () -> Bool? in
                 guard case .matched? = (try? Self.identifiedRows().get()).map({ Self.matchMixer($0.map(\.row)) }) else { return nil }
@@ -515,7 +516,7 @@ actor AccessibilityChannel: Channel {
     /// Turn a Control Bar button on or off, or flip it when `target` is nil, and confirm it
     /// from Logic's own button state. "Stop" turns playback and recording off.
     private func setTransport(_ name: String, what: String, to target: Bool?) -> ChannelResult {
-        guard let window = AXLogicProElements.mainWindow(),
+        guard let window = ProjectWindow.trackWindow,
               !AXLogicProElements.transportContainers(in: window).isEmpty else {
             return .error(Self.controlBarHidden)
         }
@@ -633,10 +634,7 @@ actor AccessibilityChannel: Channel {
 
     /// Run reads that lead up to a change under one limit, so a stuck Logic is reported once.
     private static func bounded<T>(_ body: () -> Result<T, AXFailure>) -> Result<T, AXFailure> {
-        switch AXReadBudget.run(seconds: 20, body) {
-        case .success(let result): result
-        case .failure(let exhausted): .failure(AXFailure("\(exhausted.message) Nothing was changed."))
-        }
+        AXReadBudget.run(seconds: 20, body).mapError { AXFailure("\($0.message) Nothing was changed.") }.flatMap { $0 }
     }
 
     private func selectTrack(params: [String: String]) async -> ChannelResult {
@@ -662,9 +660,10 @@ actor AccessibilityChannel: Channel {
 
     /// One row is dead for a moment when a stack closes, so a read that fails is tried again.
     private static func retrying<T>(_ read: () -> Result<T, AXFailure>) async -> Result<T, AXFailure> {
+        let deadline = Date().addingTimeInterval(20)
         var latest = bounded(read)
         _ = await AXHelpers.poll(seconds: 1) { () -> Bool? in
-            if case .failure = latest { latest = bounded(read) }
+            if case .failure = latest, Date() < deadline { latest = bounded(read) }
             return (try? latest.get()) != nil ? true : nil
         }
         return latest
@@ -672,12 +671,22 @@ actor AccessibilityChannel: Channel {
 
     /// The track list after a stack was opened, closed, made or removed.
     private static func settledRows() async -> Result<[(row: AXSnapshot, id: TrackID)], AXFailure> {
-        await SettledList.wait(read: { bounded(identifiedRows) }, row: settledRow, pause: { try? await Task.sleep(for: .seconds($0)) })
+        await SettledList.wait(read: { secondsLeft in
+            AXReadBudget.run(seconds: secondsLeft, arrowRows).mapError { AXFailure($0.message, isTimeout: true) }.flatMap { $0 }
+        }, row: settledRow, pause: { try? await Task.sleep(for: .seconds($0)) })
+    }
+
+    /// The track list, or a failure when a stack does not say whether it is open.
+    private static func arrowRows() -> Result<[(row: AXSnapshot, id: TrackID)], AXFailure> {
+        identifiedRows().flatMap { rows in
+            let isUnclear = rows.contains { if case .failed = AXValueExtractors.stackIsOpen($0.row) { true } else { false } }
+            return isUnclear ? .failure(AXFailure("Cannot read a stack's arrow. Try again.")) : .success(rows)
+        }
     }
 
     private static func settledRow(_ found: (row: AXSnapshot, id: TrackID)) -> SettledList.Row {
-        let arrow = found.row.children.first { $0.role == kAXDisclosureTriangleRole }
-        return .init(label: found.row.description, isOpen: arrow.map { ($0.value as? NSNumber)?.intValue == 1 })
+        let isOpen: Bool? = if case .value(let state) = AXValueExtractors.stackIsOpen(found.row) { state } else { nil }
+        return .init(label: found.row.description, isOpen: isOpen)
     }
 
     private static func trackIDs(at indices: [Int]) async -> Result<[TrackID], AXFailure> {
@@ -768,7 +777,9 @@ actor AccessibilityChannel: Channel {
     private static func names(_ tracks: [TrackID]) -> String { tracks.map { "'\($0.name)'" }.joined(separator: ", ") }
 
     private static func isSelection(_ tracks: [TrackID]) -> Bool {
-        AXLogicProElements.trackRows(in: ProjectWindow.trackWindow).map { TrackID.isSelection(tracks, in: $0) } ?? false
+        AXReadBudget.search {
+            AXLogicProElements.trackRows(in: ProjectWindow.trackWindow).map { TrackID.isSelection(tracks, in: $0) }
+        } ?? false
     }
 
     /// How the Mixer's strips line up with the track list. Logic 13 takes a selection only from the Mixer.
@@ -1130,7 +1141,7 @@ actor AccessibilityChannel: Channel {
             find: { Self.row(of: track).flatMap(control.find) },
             state: { AXValueExtractors.toggleState(AXHelpers.getValue($0.element)) },
             pressStrip: { Self.pressStrip(control, of: track, to: wanted, isAnyStrip: $0) },
-            isSettled: { (try? Self.bounded(Self.identifiedRows).get()).map { SettledList.matchesArrows($0.map(Self.settledRow)) } ?? false },
+            isSettled: { (try? Self.bounded(Self.arrowRows).get()).map { SettledList.matchesArrows($0.map(Self.settledRow)) } ?? false },
             comeForward: {
                 guard await ProcessUtils.ensureLogicFrontmost() else { return "could not bring Logic Pro to the front" }
                 return await ProjectWindow.writeError()
@@ -1289,11 +1300,11 @@ actor AccessibilityChannel: Channel {
 
     /// Whether the project window is there and shows no Mixer.
     static func isMixerClosed() -> Bool {
-        ProjectWindow.trackWindow.map { AXLogicProElements.getMixerArea(in: $0) == nil } ?? false
+        AXReadBudget.search { ProjectWindow.trackWindow.map { AXLogicProElements.getMixerArea(in: $0) == nil } } ?? false
     }
 
     private static func isOpenStack(_ row: AXSnapshot) -> Bool {
-        row.children.contains { $0.role == kAXDisclosureTriangleRole && ($0.value as? NSNumber)?.intValue == 1 }
+        if case .value(true) = AXValueExtractors.stackIsOpen(row) { true } else { false }
     }
 
     /// Press the button on the track's Mixer strip. Matching the strips takes a while, so the strip's name
@@ -1319,7 +1330,8 @@ actor AccessibilityChannel: Channel {
             if !isAnyStrip, isTwin || same.count > 1 { return .success(nil) }
             guard let strip = strips[row] else { return isAnyStrip ? .success(nil) : .failure(later) }
             guard let button = AXLogicProElements.stripButton(strip, control.stripLabel) else { return .success(nil) }
-            guard let parent: AXUIElement = AXHelpers.getAttribute(button, kAXParentAttribute), CFEqual(parent, strip),
+            guard AXLogicProElements.isStackStrip(strip) == isStack,
+                  let parent: AXUIElement = AXHelpers.getAttribute(button, kAXParentAttribute), CFEqual(parent, strip),
                   let value = AXHelpers.getValue(button) as? String, AXLabels.onState.matches(value) != wanted,
                   AXLogicProElements.stripName(strip) == track.name else { return .failure(later) }
             return .success(button)
@@ -1332,7 +1344,7 @@ actor AccessibilityChannel: Channel {
     }
 
     static func hasOpenStacks() async -> Bool? {
-        try? await retrying(identifiedRows).get().contains { isOpenStack($0.row) }
+        try? await retrying(arrowRows).get().contains { isOpenStack($0.row) }
     }
 
     private func setTrackToggle(
@@ -2000,7 +2012,8 @@ extension AccessibilityChannel: StackRail {
         case .success(let command):
             guard AXHelpers.performAction(command, kAXPressAction) else { return .refused("Logic refused Track > Flatten Stack") }
         }
-        for _ in 0..<8 {
+        let deadline = Date().addingTimeInterval(20)
+        for _ in 0..<8 where Date() < deadline {
             if case .success(let rows) = await stackRows(), !rows.contains(where: { $0.id == stack && $0.arrow != nil }) { return .done }
             try? await Task.sleep(for: .milliseconds(500))
         }
@@ -2021,7 +2034,9 @@ extension AccessibilityChannel: StackRail {
 
 struct AXFailure: Error {
     let message: String
-    init(_ message: String) { self.message = message }
+    /// Logic did not answer in time, so asking again would only wait again.
+    let isTimeout: Bool
+    init(_ message: String, isTimeout: Bool = false) { (self.message, self.isTimeout) = (message, isTimeout) }
 }
 
 // MARK: - Errors

@@ -61,12 +61,12 @@ struct ProjectWindow: @unchecked Sendable {
     }
 
     static func checked(
-        using readWindow: () async -> Result<ProjectWindow, Failure> = read
+        using readWindow: () async -> Result<ProjectWindow, Failure> = read, evenIfCancelled: Bool = false
     ) async throws(Failure) -> ProjectWindow {
         for attempt in 0...2 {
-            if Task.isCancelled { throw .cancelled }
+            if Task.isCancelled, !evenIfCancelled { throw .cancelled }
             if attempt > 0 {
-                do { try await Task.sleep(for: .milliseconds(50)) } catch { throw .cancelled }
+                do { try await Task.sleep(for: .milliseconds(50)) } catch { if !evenIfCancelled { throw .cancelled } }
             }
             switch await readWindow() {
             case .failure(.unreadable): continue
@@ -82,9 +82,11 @@ struct ProjectWindow: @unchecked Sendable {
         throw .unreadable
     }
 
-    static func writeError(using readWindow: () async -> Result<ProjectWindow, Failure> = read) async -> String? {
+    static func writeError(
+        using readWindow: () async -> Result<ProjectWindow, Failure> = read, evenIfCancelled: Bool = false
+    ) async -> String? {
         guard target != nil else { return nil }
-        do { _ = try await checked(using: readWindow) }
+        do { _ = try await checked(using: readWindow, evenIfCancelled: evenIfCancelled) }
         catch { return error.rawValue }
         return nil
     }

@@ -1,4 +1,5 @@
 import CoreGraphics
+import ApplicationServices
 import XCTest
 @testable import LogicProMCP
 
@@ -355,7 +356,7 @@ final class SettledListTests: XCTestCase {
     /// Archive 2 holds track 3. Each entry is one read.
     private func wait(_ reads: [[Row]?]) async -> (rows: [Row]?, reads: Int) {
         var count = 0
-        let result = await SettledList.wait(read: { () -> Result<[Row], AXFailure> in
+        let result = await SettledList.wait(read: { _ -> Result<[Row], AXFailure> in
             defer { count += 1 }
             return reads[min(count, reads.count - 1)].map(Result.success) ?? .failure(AXFailure("one row is dead"))
         }, row: { $0 }, pause: { _ in })
@@ -400,6 +401,79 @@ final class SettledListTests: XCTestCase {
             XCTAssertEqual(result.rows, list)
             XCTAssertEqual(result.reads, 11)
         }
+    }
+
+    /// A frozen Logic held the server for 31 reads of 2 seconds each.
+    func testTheWaitStopsWhenLogicDoesNotAnswer() async {
+        var reads = 0
+        let result = await SettledList.wait(read: { _ -> Result<[Row], AXFailure> in
+            reads += 1
+            return .failure(AXFailure("Logic isn't responding.", isTimeout: true))
+        }, row: { $0 }, pause: { _ in })
+        XCTAssertEqual(reads, 1)
+        XCTAssertThrowsError(try result.get())
+    }
+
+    func testSlowReadsShareOneLimit() async {
+        var clock = Date(timeIntervalSince1970: 0)
+        var given: [Double] = []
+        let result = await SettledList.wait(seconds: 15, now: { clock }, read: { left -> Result<[Row], AXFailure> in
+            given.append(left)
+            clock += min(left, 6)
+            return .success([self.row(given.count, "Lead")])
+        }, row: { $0 }, pause: { _ in })
+        XCTAssertEqual(given, [15, 9, 3], "each read may only use what is left")
+        XCTAssertThrowsError(try result.get())
+    }
+
+    /// The pause returns at once after a cancel, so the remaining reads ran back to back.
+    func testACancelledWaitReadsNothingMore() async {
+        let list = [row(1, "Drums", open: true)]
+        let reads = await Task {
+            var reads = 0
+            _ = await SettledList.wait(read: { _ -> Result<[Row], AXFailure> in
+                reads += 1
+                return .success(list)
+            }, row: { $0 }, pause: { _ in withUnsafeCurrentTask { $0?.cancel() } })
+            return reads
+        }.value
+        XCTAssertEqual(reads, 1)
+    }
+
+    /// The dead row of a closing stack answers with kAXErrorIllegalArgument (measured on Logic 13).
+    func testADeadRowDoesNotCountAsLogicNotAnswering() {
+        let result = AXReadBudget.run(seconds: 5) { [AXReadBudget.call { .illegalArgument }, AXReadBudget.call { .success }] }
+        XCTAssertEqual(result, .success([.illegalArgument, .success]))
+    }
+
+    /// One try of `poll` over 50 tracks asks a frozen Logic once, not 50 times.
+    func testAPollAsksAFrozenLogicOncePerTry() async {
+        var tries = 0, asked = 0
+        let found = await AXHelpers.poll(seconds: 0) { () -> Bool? in
+            tries += 1
+            for _ in 0..<50 {
+                _ = AXReadBudget.call {
+                    asked += 1
+                    return .cannotComplete
+                }
+            }
+            return true
+        }
+        XCTAssertNil(found)
+        XCTAssertEqual(asked, tries)
+    }
+
+    func testAnArrowThatCannotBeReadIsNotClosed() {
+        func isOpen(_ value: AnyObject?, role: String = kAXDisclosureTriangleRole) -> String {
+            var row = AXSnapshot(element: AXUIElementCreateSystemWide()), arrow = row
+            (arrow.role, arrow.value) = (role, value)
+            row.children = [arrow]
+            return "\(AXValueExtractors.stackIsOpen(row))"
+        }
+        XCTAssertEqual(isOpen(1 as NSNumber), "value(true)")
+        XCTAssertEqual(isOpen(0 as NSNumber), "value(false)")
+        XCTAssertEqual(isOpen(nil), "failed")
+        XCTAssertEqual(isOpen(nil, role: kAXCheckBoxRole), "absent")
     }
 
     func testAListThatCannotBeReadIsAnError() async {

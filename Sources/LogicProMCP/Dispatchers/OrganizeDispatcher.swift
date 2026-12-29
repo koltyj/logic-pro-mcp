@@ -97,7 +97,7 @@ struct OrganizeDispatcher {
             let result = await run(options, router: router, cache: cache, hasOpenStacks: hasOpenStacks) {
                 await ProjectWindow.writeError(using: readProject)
             }
-            if showsMixer, await ProjectWindow.writeError(using: readProject) == nil {
+            if showsMixer, await ProjectWindow.writeError(using: readProject, evenIfCancelled: true) == nil {
                 _ = await router.route(operation: "view.hide_mixer")
             }
             return result

@@ -1,3 +1,5 @@
+import Foundation
+
 /// Waits until the track list shows what the stack arrows say. After a stack opens or closes, Logic shows
 /// the old rows for up to 0.23 seconds, all readable or with one dead row, while the arrow has already
 /// turned (measured on Logic 13 with 42 to 100 rows).
@@ -24,23 +26,32 @@ enum SettledList {
     }
 
     /// The list once it reads the same twice and fits its arrows. An empty stack, or one whose first track
-    /// is hidden, never fits, so a list that stays the same for a second counts too.
+    /// is hidden, never fits, so a list that stays the same for a second counts too. All reads together
+    /// get `seconds`; `read` is told how many are left. A failed read is tried again, unless it timed out.
     static func wait<Element>(
-        isolation: isolated (any Actor)? = #isolation, read: () -> Result<[Element], AXFailure>, row: (Element) -> Row,
-        pause: (Double) async -> Void
+        seconds: Double = 15, isolation: isolated (any Actor)? = #isolation, now: () -> Date = { Date() },
+        read: (_ secondsLeft: Double) -> Result<[Element], AXFailure>, row: (Element) -> Row, pause: (Double) async -> Void
     ) async -> Result<[Element], AXFailure> {
-        var latest = read()
-        var previous = (try? latest.get())?.map(row)
+        let deadline = now().addingTimeInterval(seconds)
+        var failure: AXFailure?
+        var previous: [Row]?
         var repeats = 0
-        for _ in 0..<30 {
-            await pause(0.1)
-            latest = read()
-            let rows = (try? latest.get())?.map(row)
-            repeats = rows != nil && rows == previous ? repeats + 1 : 0
-            previous = rows
-            if let rows, repeats >= 10 || repeats >= 1 && matchesArrows(rows) { return latest }
+        for attempt in 0...30 {
+            if attempt > 0 { await pause(0.1) }
+            if Task.isCancelled { return .failure(AXFailure("Cancelled")) }
+            let left = deadline.timeIntervalSince(now())
+            guard left > 0 else { break }
+            let latest = read(left)
+            switch latest {
+            case .failure(let reason) where reason.isTimeout: return latest
+            case .failure(let reason): (failure, previous, repeats) = (reason, nil, 0)
+            case .success(let list):
+                let rows = list.map(row)
+                repeats = rows == previous ? repeats + 1 : 0
+                (failure, previous) = (nil, rows)
+                if repeats >= 10 || repeats >= 1 && matchesArrows(rows) { return latest }
+            }
         }
-        if case .failure = latest { return latest }
-        return .failure(AXFailure("The track list keeps changing. Try again."))
+        return .failure(failure ?? AXFailure("The track list keeps changing. Try again."))
     }
 }
