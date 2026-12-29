@@ -73,7 +73,7 @@ struct OrganizeDispatcher {
         router: ChannelRouter,
         cache: StateCache,
         readProject: () async -> Result<ProjectWindow, ProjectWindow.Failure> = ProjectWindow.read,
-        hasOpenStacks: () -> Bool? = AccessibilityChannel.hasOpenStacks
+        hasOpenStacks: () async -> Bool? = AccessibilityChannel.hasOpenStacks
     ) async -> CallTool.Result {
         let options: Options
         switch parse(params) {
@@ -94,7 +94,7 @@ struct OrganizeDispatcher {
 
     private static func run(
         _ options: Options, router: ChannelRouter, cache: StateCache,
-        hasOpenStacks: () -> Bool?, projectError: () async -> String?
+        hasOpenStacks: () async -> Bool?, projectError: () async -> String?
     ) async -> CallTool.Result {
         var closedExisting = false
         func beforePlan(_ reason: String) -> CallTool.Result {
@@ -104,13 +104,14 @@ struct OrganizeDispatcher {
 
         let indexed = !options.names.isEmpty || !options.categories.isEmpty
         let unreadable = "Could not read the track headers or stack controls."
-        guard let open = hasOpenStacks() else { return beforePlan(unreadable) }
+        guard let open = await hasOpenStacks() else { return beforePlan(unreadable) }
         let warning = """
             Closing open stacks hides their members and changes track indices. \
             Run logic_organize({params: {rename: false, color: false, stack: false}}) \
             to close stacks and get the new indices before using names or categories.
             """
         if open && indexed { return beforePlan(warning) }
+        let tracks: [TrackState]
         if open && !options.dryRun {
             if let reason = await projectError() { return beforePlan(reason) }
             let closed = await router.route(operation: "track.close_stacks")
@@ -121,19 +122,22 @@ struct OrganizeDispatcher {
                     """)
             }
             closedExisting = true
-        }
-        let tracks: [TrackState]
-        switch await TrackDispatcher.refreshTracks(router: router, cache: cache) {
-        case .success(let fresh): tracks = fresh
-        case .failure(let message): return beforePlan(message)
+            // The list from the same moment in which every stack was closed.
+            guard let list = try? JSONDecoder().decode([TrackState].self, from: Data(closed.message.utf8)) else { return beforePlan(unreadable) }
+            tracks = await TrackDispatcher.remember(list, router: router, cache: cache)
+        } else {
+            switch await TrackDispatcher.refreshTracks(router: router, cache: cache) {
+            case .success(let fresh): tracks = fresh
+            case .failure(let message): return beforePlan(message)
+            }
         }
         guard !tracks.isEmpty else {
             return beforePlan("The project has no tracks to organize")
         }
         if let reason = await projectError() { return beforePlan(reason) }
-        if !options.dryRun || indexed {
-            guard let stillOpen = hasOpenStacks() else { return beforePlan(unreadable) }
-            if stillOpen { return beforePlan(closedExisting ? "A stack is still open." : warning) }
+        if indexed || !open && !options.dryRun {
+            guard let stillOpen = await hasOpenStacks() else { return beforePlan(unreadable) }
+            if stillOpen { return beforePlan(warning) }
         }
         if let bad = options.names.keys.first(where: { !tracks.indices.contains($0) })
             ?? options.categories.keys.first(where: { !tracks.indices.contains($0) }) {

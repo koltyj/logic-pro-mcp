@@ -2,15 +2,13 @@ import CoreGraphics
 
 /// The track list and the few things stack commands do to it.
 protocol StackRail: Actor {
-    /// Read until it is the same twice: while a stack opens or closes, Logic lists only some of the tracks.
+    /// See `SettledList`.
     func stackRows() async -> Result<[StackList.Row], AXFailure>
     /// Why Logic would not take a selection of these tracks now, or nil.
     func selectionProblem(_ tracks: [TrackID]) async -> String?
     func setStack(_ stack: TrackID, open: Bool) async -> RowPress.Outcome
     func flattenFolder(_ stack: TrackID) async -> StackList.Flattened
     func createFolder(of tracks: [TrackID], named name: String) async -> StackList.Created
-    /// Undo the last step if it is a flatten. Returns whether the stack is back.
-    func undoFlatten(of stack: TrackID) async -> Bool
 }
 
 /// Changes folder stacks. Logic does not say which tracks are in a stack: only the stacks' own arrows are
@@ -156,11 +154,10 @@ enum StackList {
         case .unnamed(let reason):
             return .terminal("The tracks were moved, but the rebuilt stack could not be named '\(folder.stack.name)' again: \(reason)")
         case .failed(let reason):
-            let what = "Flattened stack '\(folder.stack.name)' but could not rebuild it: \(sentence(reason))"
-            guard await rail.undoFlatten(of: folder.stack.id) else {
-                return .terminal("\(what) Its tracks may be loose now. Choose Edit > Undo in Logic until '\(folder.stack.name)' is back.")
-            }
-            return await refuse("\(what) The flatten was undone, so the stack is back.", folder, on: rail)
+            // Undoing it here could take back a change of the user's instead: the steps have the same names.
+            return .terminal("Flattened stack '\(folder.stack.name)' but could not build it again: \(sentence(reason)) "
+                + "Its tracks may be loose now, in their original order. Choose Edit > Undo in Logic to get the stack back. "
+                + "If you changed anything in the meantime, look at Edit > Undo History first.")
         }
     }
 

@@ -19,12 +19,11 @@ private actor Session: StackRail {
     private(set) var log: [String] = []
     var hidesRecordEnable = false
     var isMixerClosed = false
-    /// Steps that fail: "flatten", "create", "name", "undo", or "open Bass" for a stack.
+    /// Steps that fail: "flatten", "create", "name", or "open Bass" for a stack.
     var failing: Set<String> = []
     /// What the user does before the nth step of the server.
     var user: (step: Int, act: @Sendable (isolated Session) -> Void)?
     private var steps = 0
-    private var beforeFlatten: [Track]?
 
     init(_ tracks: [Track]) { self.tracks = tracks }
 
@@ -78,7 +77,6 @@ private actor Session: StackRail {
             return .refused("Logic did not accept the selection")
         }
         log.append("flatten \(stack.name)")
-        beforeFlatten = tracks
         let level = tracks.remove(at: row.number - 1).level
         for index in (row.number - 1)..<tracks.count {
             guard tracks[index].level > level else { break }
@@ -102,14 +100,6 @@ private actor Session: StackRail {
             + [Track(name: failing.contains("name") ? "Sub 3" : name, isStack: true)] + members
             + tracks.indices.filter { !picked.contains($0) && $0 > top }.map { tracks[$0] }
         return failing.contains("name") ? .unnamed("the name was not taken") : .done("created")
-    }
-
-    func undoFlatten(of stack: TrackID) async -> Bool {
-        step()
-        guard !failing.contains("undo"), let beforeFlatten else { return false }
-        log.append("undo")
-        tracks = beforeFlatten
-        return true
     }
 
     func members(of name: String) -> [String]? {
@@ -292,22 +282,20 @@ final class StackListTests: XCTestCase {
 
     // MARK: - Failures after the first change
 
-    func testAFailedRebuildIsUndone() async throws {
-        for isOpen in [true, false] {
-            let session = session(bass: isOpen)
-            await session.configure { $0.failing = ["create"] }
-            try await assertRefused(session, "The flatten was undone") { try await self.change($0, add: ["Audio 10"]) }
+    /// The server used to undo the flatten itself, and took back a flatten of the user's instead.
+    func testAFailedRebuildSaysWhichStackIsLooseAndLeavesUndoToTheUser() async throws {
+        let session = session(drums: true, bass: true)
+        await session.configure { $0.failing = ["create"] }
+        let result = try await change(session, add: ["Audio 10"])
+        for words in ["Flattened stack 'Bass' but could not build it again", "Edit > Undo", "Undo History"] {
+            XCTAssertTrue(result.message.contains(words), result.message)
         }
-        let stuck = session(bass: true)
-        await stuck.configure { $0.failing = ["create", "undo"] }
-        let result = try await change(stuck, add: ["Audio 10"])
-        XCTAssertTrue(result.message.contains("Choose Edit > Undo in Logic until 'Bass' is back"), result.message)
-        let unnamed = session(bass: true)
+        let log = await session.log
+        XCTAssertEqual(log.last, "flatten Bass", "nothing is done after the failure")
+        let unnamed = self.session(bass: true)
         await unnamed.configure { $0.failing = ["name"] }
         let renamed = try await change(unnamed, add: ["Audio 10"])
         XCTAssertTrue(renamed.message.contains("The tracks were moved"), renamed.message)
-        let log = await unnamed.log
-        XCTAssertFalse(log.contains("undo"), "the tracks are where they should be")
     }
 
     func testAStackThatCannotBePutBackIsNamed() async throws {
@@ -355,5 +343,67 @@ final class StackListTests: XCTestCase {
                 }
             }
         }
+    }
+}
+
+/// Recorded in Logic 13 after a stack was opened or closed.
+final class SettledListTests: XCTestCase {
+    private typealias Row = SettledList.Row
+
+    private func row(_ number: Int, _ name: String, open: Bool? = nil) -> Row { Row(label: "Track \(number) “\(name)”", isOpen: open) }
+
+    /// Archive 2 holds track 3. Each entry is one read.
+    private func wait(_ reads: [[Row]?]) async -> (rows: [Row]?, reads: Int) {
+        var count = 0
+        let result = await SettledList.wait(read: { () -> Result<[Row], AXFailure> in
+            defer { count += 1 }
+            return reads[min(count, reads.count - 1)].map(Result.success) ?? .failure(AXFailure("one row is dead"))
+        }, row: { $0 }, pause: { _ in })
+        return (try? result.get(), count)
+    }
+
+    private var open: [Row] { [row(1, "Lead"), row(2, "Archive", open: true), row(3, "Take"), row(4, "Pad")] }
+    private var closed: [Row] { [row(1, "Lead"), row(2, "Archive", open: false), row(4, "Pad")] }
+
+    /// organize stopped here in 4 of 6 first runs: the arrow is closed, then a row is dead, then the list is right.
+    func testAClosedStackIsWaitedForUntilItsTracksAreGone() async {
+        var turned = open
+        turned[1] = row(2, "Archive", open: false)
+        let result = await wait([turned, turned, turned, nil, nil, closed])
+        XCTAssertEqual(result.rows, closed, "the old list was readable and the same twice")
+    }
+
+    func testAnOpenedStackIsWaitedForUntilItsTracksAreThere() async {
+        var turned = closed
+        turned[1] = row(2, "Archive", open: true)
+        let result = await wait([turned, turned, turned, open])
+        XCTAssertEqual(result.rows, open)
+        let last = await wait([[row(1, "Drums", open: true)], [row(1, "Drums", open: true)], [row(1, "Drums", open: true), row(2, "Kick")]])
+        XCTAssertEqual(last.rows?.count, 2, "the last stack has nothing after it")
+    }
+
+    func testAListThatFitsIsReadOnlyTwice() async {
+        for list in [open, closed, [row(1, "Lead")]] {
+            let result = await wait([list])
+            XCTAssertEqual(result.rows, list)
+            XCTAssertEqual(result.reads, 2)
+        }
+        let german = await wait([[Row(label: "Spur 5 „Bass“", isOpen: false), Row(label: "Spur 8 „Pad“", isOpen: nil)]])
+        XCTAssertEqual(german.reads, 2)
+    }
+
+    /// An empty stack, or labels without a number, never fit.
+    func testAListThatNeverFitsIsTakenOnceItStaysTheSame() async {
+        let empty = [row(1, "Empty", open: true)], unnumbered = [Row(label: "Bass", isOpen: false), Row(label: "Pad", isOpen: nil)]
+        for list in [empty, unnumbered] {
+            let result = await wait([list])
+            XCTAssertEqual(result.rows, list)
+            XCTAssertEqual(result.reads, 11)
+        }
+    }
+
+    func testAListThatCannotBeReadIsAnError() async {
+        let dead = await wait([nil])
+        XCTAssertNil(dead.rows)
     }
 }
