@@ -10,7 +10,7 @@ let package = Package(
         .executable(name: "logic-pro-mcp-listing", targets: ["LogicProMCPListing"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "0.12.1"),
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", from: "1.0.0"),
     ],
     targets: [
         .target(
