@@ -145,6 +145,8 @@ actor ChannelRouter {
 
         // Views — keyboard toggle
         "view.toggle_mixer":          [.accessibility, .cgEvent],
+        "view.show_mixer":            [.accessibility],
+        "view.hide_mixer":            [.accessibility],
         "view.toggle_piano_roll":     [.cgEvent],
         "view.toggle_score_editor":   [.cgEvent, .accessibility],
         "view.toggle_step_editor":    [.cgEvent, .accessibility],
