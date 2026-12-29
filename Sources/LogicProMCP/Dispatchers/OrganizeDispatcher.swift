@@ -213,8 +213,8 @@ struct OrganizeDispatcher {
                 )
                 guard result.isSuccess else { return await stopped(error(result.message)) }
                 let outcome = switch TrackDispatcher.colorResult(result.message)?.changed {
-                case true: "Logic recorded the change"
-                case false: "Logic recorded no change, so they most likely have it already"
+                case true?: "Logic recorded the change"
+                case false?: "Logic recorded no change, so they most likely have it already"
                 case nil: "sent, not confirmed"
                 }
                 report.colorOutcomes.append(outcome)

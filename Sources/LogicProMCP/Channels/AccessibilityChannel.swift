@@ -661,7 +661,7 @@ actor AccessibilityChannel: Channel {
     }
 
     /// One row is dead for a moment when a stack closes, so a read that fails is tried again.
-    private static func retrying<T>(_ read: () -> Result<T, AXFailure>) async -> Result<T, AXFailure> {
+    private static func retrying<T>(_ read: @Sendable () -> Result<T, AXFailure>) async -> sending Result<T, AXFailure> {
         let deadline = Date().addingTimeInterval(20)
         var latest = bounded(read)
         _ = await AXHelpers.poll(seconds: 1) { () -> Bool? in
@@ -672,7 +672,7 @@ actor AccessibilityChannel: Channel {
     }
 
     /// The track list after a stack was opened, closed, made or removed.
-    private static func settledRows() async -> Result<[(row: AXSnapshot, id: TrackID)], AXFailure> {
+    private static func settledRows() async -> sending Result<[(row: AXSnapshot, id: TrackID)], AXFailure> {
         await SettledList.wait(read: { secondsLeft in
             AXReadBudget.run(seconds: secondsLeft, arrowRows).mapError { AXFailure($0.message, isTimeout: true) }.flatMap { $0 }
         }, row: settledRow, pause: { try? await Task.sleep(for: .seconds($0)) })
