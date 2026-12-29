@@ -122,6 +122,16 @@ actor AccessibilityChannel: Channel {
         // MARK: - Views
         case "view.toggle_mixer":
             return setTransport("Mixer", what: "Mixer", to: nil)
+        case "view.show_mixer":
+            let result = setTransport("Mixer", what: "Mixer", to: true)
+            // Its strips appear a moment later.
+            _ = await AXHelpers.poll(seconds: 3) { () -> Bool? in
+                guard case .matched? = (try? Self.identifiedRows().get()).map({ Self.matchMixer($0.map(\.row)) }) else { return nil }
+                return true
+            }
+            return result
+        case "view.hide_mixer":
+            return setTransport("Mixer", what: "Mixer", to: false)
         case "view.toggle_inspector":
             return setTransport("Inspector", what: "Inspector", to: nil)
         case "view.toggle_library":
@@ -1274,6 +1284,11 @@ actor AccessibilityChannel: Channel {
             }
         }
         return .error("Could not close all track stacks")
+    }
+
+    /// Whether the project window is there and shows no Mixer.
+    static func isMixerClosed() -> Bool {
+        ProjectWindow.trackWindow.map { AXLogicProElements.getMixerArea(in: $0) == nil } ?? false
     }
 
     private static func isOpenStack(_ row: AXSnapshot) -> Bool {

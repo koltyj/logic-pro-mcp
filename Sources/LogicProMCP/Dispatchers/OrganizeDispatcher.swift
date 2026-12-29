@@ -73,7 +73,8 @@ struct OrganizeDispatcher {
         router: ChannelRouter,
         cache: StateCache,
         readProject: () async -> Result<ProjectWindow, ProjectWindow.Failure> = ProjectWindow.read,
-        hasOpenStacks: () async -> Bool? = AccessibilityChannel.hasOpenStacks
+        hasOpenStacks: () async -> Bool? = AccessibilityChannel.hasOpenStacks,
+        isMixerClosed: () -> Bool = AccessibilityChannel.isMixerClosed
     ) async -> CallTool.Result {
         let options: Options
         switch parse(params) {
@@ -86,9 +87,20 @@ struct OrganizeDispatcher {
         catch { return self.error("\(error.rawValue)\nNothing changed.") }
         await cache.noteProject(original.project.cacheKey)
         return await ProjectWindow.$target.withValue(original) {
-            await run(options, router: router, cache: cache, hasOpenStacks: hasOpenStacks) {
+            // Logic takes a selection only from the Mixer, so show it for as long as this takes.
+            let showsMixer = !options.dryRun && (options.rename || options.color || options.stack) && isMixerClosed()
+            if showsMixer {
+                if let reason = await ProjectWindow.writeError(using: readProject) { return error("\(reason)\nNothing changed.") }
+                let shown = await router.route(operation: "view.show_mixer")
+                guard shown.isSuccess else { return error("Show the Mixer in Logic (press X) and try again. \(shown.message)\nNothing changed.") }
+            }
+            let result = await run(options, router: router, cache: cache, hasOpenStacks: hasOpenStacks) {
                 await ProjectWindow.writeError(using: readProject)
             }
+            if showsMixer, await ProjectWindow.writeError(using: readProject) == nil {
+                _ = await router.route(operation: "view.hide_mixer")
+            }
+            return result
         }
     }
 

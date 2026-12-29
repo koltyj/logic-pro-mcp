@@ -44,6 +44,7 @@
 - Renaming no longer fails at random, which used to stop most `logic_organize` runs partway and leave new stacks unnamed. The server typed into whichever name field had keyboard focus, and did not find Rename Track while Logic still showed "Rename 2 Tracks" for an earlier selection.
 - A bus without a track no longer makes every track unselectable when the output track is shown. If the Mixer's strips can't be matched to the tracks, the error says so.
 - If the project changes while a stack is being created, its dialog is closed. The report says when a color, name or stack may already have been applied.
+- `logic_organize` works with the Mixer closed. It shows the Mixer while it runs and closes it afterwards. It used to stop partway.
 - After a stack opens or closes, Logic shows the old tracks for a moment. The server now waits until the list fits the stacks' arrows before the next step, so `logic_organize` no longer stops there and never reports positions from an old list.
 - An open Browser no longer stalls reading tracks, and its rows are never reported as tracks. If the track list can't be found, you get an error that says why. (#55)
 - The server puts far less load on Logic. Only the transport is read in the background now. It pauses during commands and slows down when idle or when Logic is in the background. Tracks, the Mixer and project info are read when asked for, each in one pass.

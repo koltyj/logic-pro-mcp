@@ -757,6 +757,31 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         XCTAssertEqual(calls, ["track.close_stacks"])
     }
 
+    /// Logic takes a selection only from the Mixer, and organize stopped after closing stacks and one rename.
+    func testAClosedMixerIsShownForTheWorkAndHiddenAgain() async {
+        for failing in [nil, "track.rename", "track.close_stacks"] {
+            let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav"), track(1, "Pad")], failing: failing)
+            let (router, cache) = await setUp(channel)
+            _ = await organize(params: [:], router: router, cache: cache, open: true, isMixerClosed: true)
+            let calls = await channel.calls.map(\.operation)
+            XCTAssertEqual(calls.first, "view.show_mixer")
+            XCTAssertEqual(calls.last, "view.hide_mixer", "also after a failure")
+        }
+        let stuck = FakeLogicChannel(tracks: [track(0, "Kick.wav")], failing: "view.show_mixer")
+        let (router, cache) = await setUp(stuck)
+        let result = await organize(params: [:], router: router, cache: cache, open: true, isMixerClosed: true)
+        XCTAssertTrue(text(result).contains("Show the Mixer") && text(result).contains("Nothing changed."), text(result))
+        let calls = await stuck.calls.map(\.operation)
+        XCTAssertEqual(calls, ["view.show_mixer"])
+        for params in [["dry_run": .bool(true)], ["rename": .bool(false), "color": .bool(false), "stack": .bool(false)]] as [[String: Value]] {
+            let channel = FakeLogicChannel(tracks: [track(0, "Kick.wav")])
+            let (router, cache) = await setUp(channel)
+            _ = await organize(params: params, router: router, cache: cache, isMixerClosed: true)
+            let calls = await channel.calls.map(\.operation)
+            XCTAssertFalse(calls.contains("view.show_mixer"), "nothing has to be selected")
+        }
+    }
+
     /// The indices came from a second read, which could catch a list that Logic was still changing.
     func testRecoveryCallOnlyClosesStacksAndReturnsNewIndices() async {
         var drums = track(0, "Drums")
@@ -768,7 +793,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let result = await OrganizeDispatcher.handle(
             params: ["rename": .bool(false), "color": .bool(false), "stack": .bool(false)],
             router: router, cache: cache, readProject: { .success(original) },
-            hasOpenStacks: { defer { open = false }; return open }
+            hasOpenStacks: { defer { open = false }; return open }, isMixerClosed: { false }
         )
         XCTAssertFalse(result.isError == true, text(result))
         XCTAssertTrue(text(result).contains("Closed existing stacks."), text(result))
@@ -845,7 +870,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
     }
 
     private func organize(params: [String: Value], router: ChannelRouter, cache: StateCache,
-                          open: Bool = false, status: () async -> ProjectStatus = { .current }) async -> CallTool.Result {
+                          open: Bool = false, isMixerClosed: Bool = false, status: () async -> ProjectStatus = { .current }) async -> CallTool.Result {
         let original = testWindow()
         return await OrganizeDispatcher.handle(params: params, router: router, cache: cache, readProject: {
             switch await status() {
@@ -855,7 +880,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
             case .notTrusted: return .failure(.notTrusted)
             case .unreadable: return .failure(.unreadable)
             }
-        }, hasOpenStacks: { open })
+        }, hasOpenStacks: { open }, isMixerClosed: { isMixerClosed })
     }
 
     private func setUp(_ channel: FakeLogicChannel) async -> (ChannelRouter, StateCache) {
