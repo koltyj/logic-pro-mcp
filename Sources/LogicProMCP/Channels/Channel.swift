@@ -3,22 +3,25 @@ import Foundation
 /// Result of a channel operation.
 enum ChannelResult: Sendable {
     case success(String)
+    /// Sent, but Logic cannot confirm the outcome.
     case unverified(String)
-    case terminalError(String)
+    /// The channel could not try, or Logic refused before anything changed. The router tries the next channel.
     case error(String)
+    /// A final failure: the channel acted, or measured the answer. The router stops, because a
+    /// second channel could undo the change or report a success it cannot read back.
+    case terminal(String)
 
+    /// True when the channel accepted the operation, even if Logic cannot confirm the outcome.
     var isSuccess: Bool {
         switch self {
         case .success, .unverified: true
-        case .terminalError, .error: false
+        case .error, .terminal: false
         }
     }
 
     var message: String {
         switch self {
-        case .success(let msg): return msg
-        case .unverified(let msg): return msg
-        case .terminalError(let msg), .error(let msg): return msg
+        case .success(let msg), .unverified(let msg), .error(let msg), .terminal(let msg): msg
         }
     }
 }
@@ -45,6 +48,14 @@ enum ChannelID: String, Sendable, CaseIterable {
     case cgEvent = "CGEvent"
     case appleScript = "AppleScript"
     case osc = "OSC"
+
+    /// Whether the channel acts on Logic's windows, menus or keyboard focus, which an open dialog blocks.
+    var usesLogicUI: Bool {
+        switch self {
+        case .accessibility, .cgEvent, .appleScript: true
+        case .coreMIDI, .osc: false
+        }
+    }
 }
 
 /// Protocol that all communication channels conform to.

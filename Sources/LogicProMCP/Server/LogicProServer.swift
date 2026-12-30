@@ -28,7 +28,7 @@ actor LogicProServer {
             )
         )
 
-        self.router = ChannelRouter()
+        self.router = ChannelRouter(dialogBlocker: AXLogicProElements.dialogBlocker)
         self.cache = StateCache()
 
         // Create channel instances
@@ -43,7 +43,7 @@ actor LogicProServer {
         self.cgEventChannel = CGEventChannel()
         self.appleScriptChannel = AppleScriptChannel()
 
-        self.poller = StatePoller(axChannel: axChannel, cache: cache)
+        self.poller = StatePoller(channel: axChannel, cache: cache)
     }
 
     // MARK: - Tool Registration (9 dispatchers)
@@ -68,6 +68,7 @@ actor LogicProServer {
 
             await cache.recordToolAccess()
 
+            return await cache.runningCommand { () async -> CallTool.Result in
             switch name {
             case "logic_transport":
                 return await TransportDispatcher.handle(
@@ -87,9 +88,11 @@ actor LogicProServer {
                 }
 
             case "logic_mixer":
-                return await MixerDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                return await trackGate.run(cancelled: cancelled) {
+                    await MixerDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_midi":
                 return await MIDIDispatcher.handle(
@@ -97,14 +100,18 @@ actor LogicProServer {
                 )
 
             case "logic_edit":
-                return await EditDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                return await trackGate.run(cancelled: cancelled) {
+                    await EditDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_navigate":
-                return await NavigateDispatcher.handle(
-                    command: command, params: cmdParams, router: router, cache: cache
-                )
+                return await trackGate.run(cancelled: cancelled) {
+                    await NavigateDispatcher.handle(
+                        command: command, params: cmdParams, router: router, cache: cache
+                    )
+                }
 
             case "logic_project":
                 // Opening or closing a project mid-organize would point its track numbers at other tracks.
@@ -125,6 +132,7 @@ actor LogicProServer {
                     isError: true
                 )
             }
+            }
         }
     }
 
@@ -139,11 +147,9 @@ actor LogicProServer {
         }
 
         await server.withMethodHandler(ReadResource.self) { params in
-            try await ResourceHandlers.read(
-                uri: params.uri,
-                cache: cache,
-                router: router
-            )
+            try await cache.runningCommand {
+                try await ResourceHandlers.read(uri: params.uri, cache: cache, router: router)
+            }
         }
 
         await server.withMethodHandler(ListResourceTemplates.self) { _ in

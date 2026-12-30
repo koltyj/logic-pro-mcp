@@ -48,6 +48,9 @@ actor MIDIEngine {
         let sourceName = ServerConfig.virtualMIDISourceName as CFString
         status = MIDISourceCreate(client, sourceName, &virtualSource)
         guard status == noErr else {
+            MIDIClientDispose(client)
+            client = 0
+            virtualSource = 0
             throw MIDIEngineError.sourceCreationFailed(status)
         }
 
@@ -57,6 +60,11 @@ actor MIDIEngine {
             client, sinkName, &virtualDestination, MIDIFeedback.receiveBlock(into: inboundContinuation)
         )
         guard status == noErr else {
+            MIDIEndpointDispose(virtualSource)
+            MIDIClientDispose(client)
+            virtualSource = 0
+            virtualDestination = 0
+            client = 0
             throw MIDIEngineError.destinationCreationFailed(status)
         }
 

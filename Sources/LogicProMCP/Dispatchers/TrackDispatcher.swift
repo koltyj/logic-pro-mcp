@@ -18,8 +18,11 @@ struct TrackDispatcher {
                 return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
             }
             if let name = params["name"]?.stringValue {
-                // Find track by name in cache
-                let tracks = await cache.getTracks()
+                let tracks: [TrackState]
+                switch await refreshTracks(router: router, cache: cache) {
+                case .success(let fresh): tracks = fresh
+                case .failure(let message): return error(message)
+                }
                 if let track = tracks.first(where: { $0.name.localizedCaseInsensitiveContains(name) }) {
                     let result = await router.route(
                         operation: "track.select",
@@ -39,39 +42,35 @@ struct TrackDispatcher {
             let result = await router.route(operation: "track.create_instrument")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
+        case "create_external_midi":
+            let result = await router.route(operation: "track.create_external_midi")
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
         case "create_drummer":
             let result = await router.route(operation: "track.create_drummer")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
-        case "delete":
-            if let index = params["index"]?.intValue {
-                let result = await router.route(
-                    operation: "track.select",
-                    params: ["index": String(index)]
-                )
-                guard result.isSuccess else {
-                    return CallTool.Result(content: [.text(result.message)], isError: true)
-                }
+        case "delete", "duplicate":
+            switch trackIndex(params) {
+            case .failure(let message): return error(message)
+            case .success(let index):
+                let result = await router.route(operation: "track." + command, params: ["index": String(index)])
+                return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
             }
-            let result = await router.route(operation: "track.delete")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
-        case "duplicate":
-            if let index = params["index"]?.intValue {
-                let selectResult = await router.route(
-                    operation: "track.select",
-                    params: ["index": String(index)]
-                )
-                guard selectResult.isSuccess else {
-                    return CallTool.Result(content: [.text(selectResult.message)], isError: true)
-                }
-            }
-            let result = await router.route(operation: "track.duplicate")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "rename":
-            let index = params["index"]?.intValue ?? 0
-            let name = params["name"]?.stringValue ?? ""
+            let index: Int
+            let name: String
+            switch trackIndex(params) {
+            case .success(let value): index = value
+            case .failure(let message): return error(message)
+            }
+            switch InputValidation.string(params, keys: ["name"], maxLength: 255, label: "name") {
+            case .success(let value): name = value
+            case .failure(let message): return error(message)
+            }
+            // Colors are remembered by name, so only they need the old one.
+            if await cache.hasAssignedColors { await refreshTracks(router: router, cache: cache) }
             let oldName = await cache.getTrack(at: index)?.name
             let result = await router.route(
                 operation: "track.rename",
@@ -84,31 +83,21 @@ struct TrackDispatcher {
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "mute":
-            let index = params["index"]?.intValue ?? 0
-            let enabled = params["enabled"]?.boolValue ?? true
-            let result = await router.route(
-                operation: "track.set_mute",
-                params: ["index": String(index), "muted": String(enabled)]
-            )
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+            return await setToggle("track.set_mute", key: "muted", params: params, router: router)
 
         case "solo":
-            let index = params["index"]?.intValue ?? 0
-            let enabled = params["enabled"]?.boolValue ?? true
-            let result = await router.route(
-                operation: "track.set_solo",
-                params: ["index": String(index), "soloed": String(enabled)]
-            )
+            return await setToggle("track.set_solo", key: "soloed", params: params, router: router)
+
+        case "input_monitoring":
+            guard let index = params["index"]?.intValue, index >= 0,
+                  let enabled = params["enabled"]?.boolValue else {
+                return error("input_monitoring requires a nonnegative index and enabled boolean")
+            }
+            let result = await router.route(operation: "track.set_input_monitoring", params: ["index": String(index), "enabled": String(enabled)])
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "arm":
-            let index = params["index"]?.intValue ?? 0
-            let enabled = params["enabled"]?.boolValue ?? true
-            let result = await router.route(
-                operation: "track.set_arm",
-                params: ["index": String(index), "armed": String(enabled)]
-            )
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+            return await setToggle("track.set_arm", key: "armed", params: params, router: router)
 
         case "set_color":
             let color: Int
@@ -185,10 +174,31 @@ struct TrackDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
+                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, create_external_midi, input_monitoring, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
                 isError: true
             )
         }
+    }
+
+    private static func trackIndex(_ params: [String: Value]) -> Validation<Int> {
+        InputValidation.int(params, keys: ["index"], range: 0...999_999, label: "index")
+    }
+
+    /// Mute, solo or arm one track. `enabled` defaults to true, but a value that isn't a
+    /// boolean is refused, because reading "false" as true would do the opposite.
+    private static func setToggle(
+        _ operation: String, key: String, params: [String: Value], router: ChannelRouter
+    ) async -> CallTool.Result {
+        let index: Int
+        switch trackIndex(params) {
+        case .success(let value): index = value
+        case .failure(let message): return error(message)
+        }
+        guard let enabled = params["enabled"].map(\.boolValue) ?? true else {
+            return error("enabled must be true or false")
+        }
+        let result = await router.route(operation: operation, params: ["index": String(index), key: String(enabled)])
+        return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
     }
 
     /// Logic's track color palette: 4 rows of 24, numbered 1-96 left to right,
@@ -220,8 +230,14 @@ struct TrackDispatcher {
     static func recordColor(_ color: Int, rows: [Int], router: ChannelRouter, cache: StateCache) async {
         guard !rows.isEmpty, case .success(let tracks) = await refreshTracks(router: router, cache: cache) else { return }
         for index in rows where tracks.indices.contains(index) {
-            await cache.recordAssignedColor(color, forTrackNamed: tracks[index].name)
+            await cache.recordAssignedColor(color, forTrackAt: index)
         }
+        await noteProject(router: router, cache: cache)
+    }
+
+    private static func noteProject(router: ChannelRouter, cache: StateCache) async {
+        let project = await router.route(operation: "project.get_identity")
+        if project.isSuccess { await cache.noteProject(project.message) }
     }
 
     /// Re-read the track list from Logic into the cache.
@@ -232,8 +248,9 @@ struct TrackDispatcher {
         guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(result.message.utf8)) else {
             return .failure("Could not read the track list")
         }
-        await cache.updateTracks(tracks)
-        return .success(await cache.getTracks())
+        // Remembered colors belong to one project.
+        if await cache.hasAssignedColors { await noteProject(router: router, cache: cache) }
+        return .success(await cache.updateTracks(tracks))
     }
 
     /// Logic has no command that moves a track into or out of a stack, so this
@@ -272,11 +289,19 @@ struct TrackDispatcher {
         case .failure(let message): return error(message)
         }
         let contents = SessionOrganizer.stackContents(tracks)
-        guard let stackRow = tracks.firstIndex(where: { $0.number == stackNumber }),
-              let members = contents[stackNumber] else {
+        guard let stackRow = tracks.firstIndex(where: { $0.number == stackNumber }) else {
+            return error("Could not find stack \(stack) again after closing the stacks")
+        }
+        // A closed stack's tracks are the numbers it skips. Nothing follows the last stack, so its
+        // tracks are counted from the list read before it was closed, and again once it is flat.
+        let isLast = stackRow == tracks.count - 1
+        let lastSeen = before.compactMap(\.number).max() ?? stackNumber
+        let members = contents[stackNumber]
+            ?? (isLast && lastSeen > stackNumber ? (stackNumber + 1)...lastSeen : nil)
+        guard isLast || members != nil else {
             return error("Could not count the tracks in stack \(stack)")
         }
-        if let outsider = removeNumbers.first(where: { !members.contains($0) }) {
+        if let outsider = removeNumbers.first(where: { members?.contains($0) != true }) {
             return error("Track number \(outsider) is not in stack \(stack)")
         }
         if let taken = addNumbers.first(where: { number in contents.values.contains { $0.contains(number) } }) {
@@ -287,9 +312,12 @@ struct TrackDispatcher {
         guard kind.message.contains("\"folder\"") else {
             return error("Stack \(stack) is a summing stack. Rebuilding it would delete its channel strip and plugins, so add or remove its tracks in Logic by dragging.")
         }
-        guard let newNumbers = SessionOrganizer.rebuildNumbers(
-            stack: stackNumber, contents: members, adding: addNumbers, removing: removeNumbers
-        ) else {
+        func rebuilt(_ members: ClosedRange<Int>) -> [Int]? {
+            SessionOrganizer.rebuildNumbers(
+                stack: stackNumber, contents: members, adding: addNumbers, removing: removeNumbers
+            )
+        }
+        if let members, rebuilt(members) == nil {
             return error("That would leave stack \(stack) empty. Use flatten_stack to remove the stack.")
         }
         let flattened = await router.route(operation: "track.flatten_stack", params: ["index": String(stackRow)])
@@ -298,6 +326,12 @@ struct TrackDispatcher {
         switch await refreshTracks(router: router, cache: cache) {
         case .success(let fresh): loose = fresh
         case .failure(let message): return error("Flattened stack \(stack) but could not read the tracks again: \(message)")
+        }
+        // Flattening removed the stack's own track, so the last member's number is one lower now.
+        let lastLoose = (loose.compactMap(\.number).max() ?? 0) + 1
+        let finalMembers = isLast && lastLoose > stackNumber ? (stackNumber + 1)...lastLoose : members
+        guard let newNumbers = finalMembers.flatMap(rebuilt) else {
+            return error("Flattened stack \(stack) but could not count its tracks. They are loose, in their original order.")
         }
         let rows = newNumbers.compactMap { number in loose.firstIndex { $0.number == number } }
         guard rows.count == newNumbers.count else {

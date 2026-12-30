@@ -9,11 +9,26 @@ struct NavigateDispatcher {
         cache: StateCache
     ) async -> CallTool.Result {
         switch command {
+        case "get_markers":
+            let result = await router.route(operation: "nav.get_markers")
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
+        case "goto_marker":
+            var target: [String: String] = [:]
+            if let index = params["index"]?.intValue {
+                target["index"] = String(index)
+            } else if let name = params["name"]?.stringValue {
+                target["name"] = name
+            } else {
+                return CallTool.Result(content: [.text("goto_marker requires index or name")], isError: true)
+            }
+            let result = await router.route(operation: "nav.goto_marker", params: target)
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
+
         case "create_marker":
-            let name = params["name"]?.stringValue ?? "Marker"
+            if params["name"] != nil { return CallTool.Result(content: [.text("Logic supplies the marker name. Omit name to create the marker.")], isError: true) }
             let result = await router.route(
-                operation: "nav.create_marker",
-                params: ["name": name]
+                operation: "nav.create_marker"
             )
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
@@ -22,7 +37,9 @@ struct NavigateDispatcher {
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "toggle_view":
-            let view = params["view"]?.stringValue ?? "mixer"
+            guard let view = params["view"]?.stringValue else {
+                return CallTool.Result(content: [.text("toggle_view requires view")], isError: true)
+            }
             let operation: String
             switch view {
             case "mixer": operation = "view.toggle_mixer"
@@ -43,7 +60,7 @@ struct NavigateDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown navigate command: \(command). Available: toggle_view, zoom_to_fit, create_marker")],
+                content: [.text("Unknown navigate command: \(command). Available: toggle_view, zoom_to_fit, create_marker, get_markers, goto_marker")],
                 isError: true
             )
         }

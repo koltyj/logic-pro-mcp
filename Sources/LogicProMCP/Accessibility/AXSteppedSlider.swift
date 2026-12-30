@@ -34,6 +34,7 @@ enum AXSteppedSlider {
         range: ClosedRange<Double>,
         measure: @escaping (AXUIElement) -> Double? = { rawValue($0) }
     ) -> SteppedControl.Control {
+        let find = { AXReadBudget.search(find) }
         func raw() -> Double? { find().flatMap(rawValue) }
         /// Logic shows a change within ~10 ms; allow 300 ms before calling it unchanged.
         func waitForChange(from before: Double) {

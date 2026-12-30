@@ -30,7 +30,7 @@ final class TransportSwitchTests: XCTestCase {
     func testPressThatLogicIgnoresRemainsUnconfirmed() {
         let button = FakeTransportButton(on: false)
         button.ignoresPresses = true
-        guard case .unconfirmed = TransportSwitch.set(true, read: button.read, press: button.press, attempts: 3) else {
+        guard case .unconfirmed = TransportSwitch.set(true, read: button.read, press: button.press, seconds: 0.05) else {
             return XCTFail("a press that changes nothing must not be reported as success")
         }
     }
@@ -55,7 +55,7 @@ final class TransportSwitchTests: XCTestCase {
     func testStateThatChangesAfterADelayIsStillConfirmed() {
         let button = FakeTransportButton(on: false)
         button.lag = 2
-        XCTAssertEqual(TransportSwitch.set(true, read: button.read, press: button.press, attempts: 5), .changed)
+        XCTAssertEqual(TransportSwitch.set(true, read: button.read, press: button.press, seconds: 1), .changed)
     }
 
     func testResultMessages() {
@@ -82,21 +82,21 @@ final class TransportRoutingTests: XCTestCase {
     }
 
     func testFallbackIsSafeOnlyBeforeTheTransportPress() async {
-        for command in ["play", "stop", "record"] {
+        for command in ["play", "stop"] {
             let target = command != "stop"
             for accepted in [false, true] {
                 var state: Bool? = !target
                 let outcome = TransportSwitch.set(target, read: { state }, press: {
                     if accepted { state = nil }
                     return accepted
-                }, settle: {}, attempts: 2)
+                }, settle: {}, seconds: 0.01)
                 let ax = TransportSwitch.result(outcome, what: command, target: target)
                 let router = ChannelRouter()
                 await router.register(CapturingChannel(id: .accessibility, response: ax))
-                let keyboard = CapturingChannel(id: .cgEvent, response: .success("toggle sent"))
-                await router.register(keyboard)
+                let next = CapturingChannel(id: .cgEvent, response: .success("toggle sent"))
+                await router.register(next)
                 let result = await router.route(operation: "transport.\(command)")
-                let fallback = await keyboard.lastCall
+                let fallback = await next.lastCall
                 if accepted {
                     XCTAssertNil(fallback, "A second toggle can undo \(command)")
                     XCTAssertFalse(result.isSuccess, "Cannot confirm \(command) after losing readback")

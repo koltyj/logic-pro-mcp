@@ -137,6 +137,7 @@ enum TempoStepper {
     }
 
     static func format(_ bpm: Double) -> String {
-        bpm == bpm.rounded() ? String(Int(bpm)) : String(format: "%.2f", bpm)
+        guard bpm.magnitude < 1e15 else { return String(bpm) }  // Int(bpm) would trap
+        return bpm == bpm.rounded() ? String(Int(bpm)) : String(format: "%.2f", bpm)
     }
 }

@@ -98,7 +98,42 @@ final class TempoStepperTests: XCTestCase {
         XCTAssertEqual(TempoStepper.target(from: ["bpm": "116.0"]), 116)
         XCTAssertEqual(TempoStepper.target(from: ["tempo": "128"]), 128)
         XCTAssertNil(TempoStepper.target(from: ["bpm": "fast"]))
+        for raw in ["inf", "-inf", "nan", "1e400"] {
+            XCTAssertNil(TempoStepper.target(from: ["bpm": raw]), raw)
+        }
         XCTAssertNil(TempoStepper.target(from: [:]))
+    }
+
+    func testATempoTooLargeForAnIntegerIsRejectedInsteadOfCrashing() {
+        let slider = FakeSteppedSlider(value: 120, range: 5...990)
+        let result = TempoStepper.result(TempoStepper.drive(to: 1e300, control: slider.control), target: 1e300)
+        XCTAssertFalse(result.isSuccess, result.message)
+    }
+
+    /// The slider lookup returns nothing once another project's window is in front.
+    func testSwitchingProjectsMidChangeStopsTheRemainingSteps() {
+        let original = FakeSteppedSlider(value: 120, range: 5...990)
+        let control = SteppedControl.Control(
+            read: { original.writes < 3 ? original.control.read() : nil },
+            range: 5...990,
+            step: { original.control.step($0, $1) }
+        )
+        let outcome = TempoStepper.drive(to: 200, control: control)
+        XCTAssertEqual(outcome, .failed(.unreadableAfterWrite))
+        XCTAssertEqual(original.writes, 3, "kept stepping after the original project was gone")
+        XCTAssertFalse(TempoStepper.result(outcome, target: 200).isSuccess)
+    }
+}
+
+final class LateAnswerTests: XCTestCase {
+    /// A busy Logic can apply a write after the timeout. Calling that a refusal stops a tempo or
+    /// rename that already happened and invites a second try.
+    func testATimeoutIsNotARefusal() {
+        XCTAssertTrue(AXHelpers.mayHaveActed(.success))
+        XCTAssertTrue(AXHelpers.mayHaveActed(.cannotComplete))
+        for refusal in [AXError.attributeUnsupported, .actionUnsupported, .invalidUIElement, .apiDisabled] {
+            XCTAssertFalse(AXHelpers.mayHaveActed(refusal), "\(refusal.rawValue)")
+        }
     }
 }
 
@@ -125,6 +160,24 @@ final class TempoRoutingTests: XCTestCase {
         let axCall = await ax.lastCall
         XCTAssertEqual(axCall?.operation, "transport.set_tempo")
         XCTAssertEqual(axCall.flatMap { TempoStepper.target(from: $0.params) }, 116)
+    }
+}
+
+/// A set_tempo that arrives without a tempo must not touch the project. It used to default to
+/// 120, so a caller that put `tempo` beside `command` instead of inside `params` reset the project.
+final class SetTempoMissingTempoTests: XCTestCase {
+    func testMissingTempoIsAnErrorThatShowsWhereTheTempoGoesAndReachesNoChannel() async {
+        let router = ChannelRouter()
+        let channel = CapturingChannel(id: .accessibility)
+        await router.register(channel)
+        let result = await TransportDispatcher.handle(
+            command: "set_tempo", params: [:], router: router, cache: StateCache()
+        )
+        XCTAssertEqual(result.isError, true)
+        guard case .text(let message, _, _)? = result.content.first else { return XCTFail("no message") }
+        XCTAssertTrue(message.contains(#""params": {"tempo""#), message)
+        let call = await channel.lastCall
+        XCTAssertNil(call, "a request without a tempo still reached a channel")
     }
 }
 

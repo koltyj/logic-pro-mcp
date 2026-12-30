@@ -2,8 +2,52 @@
 
 ## Unreleased
 
+### Added
+
+- `logic_mixer` list_plugins and bypass_plugin read a strip's inserts and switch one on or off.
+- `logic_project` bounce with a `directory` and `filename` runs the whole bounce. It checks that the file is audio of the requested type, sample rate and bit depth before replacing anything, and returns its path, size and length. It does not compare the length with the project.
+- `logic_mixer` set_volume and set_master_volume take `db`, Logic's own readout, as well as `value`.
+- `logic_tracks` input_monitoring and create_external_midi, `logic_navigate` get_markers, `logic_transport` toggle_count_in, and `logic_system` dialog_state and dialog_respond.
+- Track, mixer, transport and bounce controls are recognized in Traditional Chinese as well as English. Commands that use Logic's menus, such as creating tracks, saving, coloring and markers, still need Logic in English. For other languages, point `LOGIC_PRO_MCP_AX_LABELS` at a file of label spellings.
+- `--request-permissions` asks macOS to show its consent dialogs. `--dump-transport` prints the Control Bar for bug reports.
+
+### Changed
+
+- Tempo, volume and pan report success only after reading the result back from Logic. So do play and stop when the Control Bar shows their buttons; otherwise the answer says the command was sent but not confirmed. record needs its button in the Control Bar and refuses without it. Changing tempo or a fader stops if you switch projects partway. Volume and pan need the Mixer open and a track name no other track shares. (#56)
+- Tempo, volume and pan no longer fall back to OSC, and play, stop, record and pause no longer use MMC. Logic ignores both unless it is set up for them, so the server could report a change that never happened. If the Control Bar is hidden, play and stop use Logic's own keys.
+- `logic_project` new, open, save and close check the result in Logic before reporting success. save_as does not.
+- Track delete and duplicate check that the track you asked for is the one that changed, and say what happened if it isn't. Both refuse track stacks. Creating audio, instrument and external MIDI tracks is confirmed from the track list; create_drummer is sent as a shortcut and not confirmed.
+- Commands that lose their target return an error. mute, solo, arm and rename used to act on the first track, goto_position on bar 1, toggle_view on the Mixer, and MIDI commands sent note 60 or value 0.
+- `logic://transport/state` leaves out the parts of the position Logic doesn't show. `logic://tracks` reports each track's `volumeDb` and `pan` from its header; `volume` was always 0 and is gone. Tracks and strips leave out any control Logic doesn't show or can't read, instead of reporting it as off or 0.
+- `logic_navigate` create_marker no longer takes a name. Logic supplies it.
+- While Logic shows a dialog, commands stop and quote it instead of acting behind it. MIDI and MMC commands still go through.
+- `logic://mixer` returns an error when the Mixer is closed. It used to return an empty list or old values. `logic://project/info` reads the time signature from Logic and the sample rate from the saved project. It leaves out what it can't read, including the sample rate while there are unsaved changes. It always said 44.1 kHz, 24-bit and 4/4 before.
+- goto_marker moves the playhead only in the project whose markers it read, and no longer falls back to typing a position.
+
 ### Fixed
 
+- An open Browser no longer stalls reading tracks, and its rows are never reported as tracks. If the track list can't be found, you get an error that says why. (#55)
+- The server puts far less load on Logic. Only the transport is read in the background now. It pauses during commands and slows down when idle or when Logic is in the background. Tracks, the Mixer and project info are read when asked for, each in one pass.
+- If Logic stops answering, a read gives up after the first 2-second timeout and says so. It used to wait on every remaining track and could then report wrong states as real.
+- `logic_project` open gives up waiting for macOS after 30 seconds. save_as no longer holds up other commands while macOS waits for you to allow Automation.
+- `logic://transport/state` reads play, record, tempo and position from Logic 13's Control Bar.
+- Creating, duplicating and deleting tracks brings Logic to the front first, because Logic disables those menu commands in the background.
+- Undo and redo fall back to Cmd+Z and Shift+Cmd+Z when Logic's Edit menu is not in English. In English they are confirmed from the Edit menu.
+- flatten_stack, stack_add and stack_remove refuse a stack whose channel strip can't be fully read. A failed read used to count as a folder stack, which could delete a summing stack's plug-ins.
+- `logic://mixer` names strips by their name field. In a large project Logic described some strips with numbers, so 17 of 63 had wrong names, and set_master_volume could not find the master.
+- Closing stacks, mute, solo and arm work on tracks scrolled out of view. The server used to click where the track would have been. No click is sent when another app's window, such as a macOS permission prompt, is at that spot.
+- stack_add and stack_remove work on the last stack in the project.
+- Track duplicate works after a project was closed and another opened. Logic keeps showing the command as disabled until its menu is opened.
+- toggle_view mixer and inspector press the button in the toolbar. In Logic 13 they pressed a hidden copy that does nothing.
+- Remembered track colors no longer carry over to another project, and a stack keeps its color when one of its tracks has the same name.
+- Listing MIDI ports no longer creates the server's own ports.
+- Another app that comes to the front no longer stops a command at once. The server asks Logic to come forward again for up to 10 seconds per command, and then says which app keeps coming forward. Clicks and keystrokes are sent only while Logic is in front.
+- The server no longer says "Logic Pro is not running" while Logic is open. macOS sometimes finds no running Logic at the moment when another app comes forward.
+- `logic_project` save works while another app is in front. Logic accepted the command in the background and did nothing.
+- A bounce that is cancelled or takes too long no longer leaves Logic rendering. The server stops the render and deletes its unfinished file. If it can't be sure that the render has ended, it says so and leaves the file.
+- A bounce sets Format to Interleaved when Logic runs in English. With Split, Logic wrote one file per channel and the bounce timed out. A folder whose name Logic shows in another language no longer cancels the bounce.
+- create_marker waits for the Marker List to show the new marker before it reports a failure.
+- MIDI commands keep working when Logic's windows cannot be read, for example without Accessibility permission.
 - `logic_tracks` mute, solo and arm set the state you ask for. They used to toggle it, so "unmute track 3" could mute it. If the current state can't be read, they return an error instead of guessing. (#39)
 - `install.sh` piped through `curl | bash` always takes the checksummed release download. It used to fall back to the parent of the current folder and could build and `sudo install` whatever Swift package was there. (#40)
 - The server no longer crashes when it receives a large batch of MIDI. It also keeps SysEx messages longer than 256 bytes whole, including ones macOS delivers in several pieces. A SysEx over 1 MiB is dropped. (#58)

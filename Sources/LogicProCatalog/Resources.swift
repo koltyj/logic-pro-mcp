@@ -19,13 +19,13 @@ public enum ResourceProvider {
         Resource(
             name: "Mixer",
             uri: "logic://mixer",
-            description: "All channel strips: volume, pan, plugins, sends",
+            description: "All channel strips: name, volume, pan, EQ, plugins",
             mimeType: "application/json"
         ),
         Resource(
             name: "Project Info",
             uri: "logic://project/info",
-            description: "Project name, sample rate, time signature, track count",
+            description: "Project name, tempo, time signature, track count, and sample rate when the project is saved",
             mimeType: "application/json"
         ),
         Resource(
