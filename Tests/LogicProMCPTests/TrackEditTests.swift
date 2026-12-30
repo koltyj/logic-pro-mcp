@@ -200,6 +200,30 @@ final class TrackEditTests: XCTestCase {
         XCTAssertNotNil(other.failure)
     }
 
+    /// A cancelled rename said "Logic kept the old name", as if Logic had refused it.
+    func testACancelledRenameSaysSoAndWhichNameTheTrackHas() async {
+        func cancelled(_ attempt: TrackRename.Attempt, name: String?) async -> (failure: String?, typed: Int) {
+            await Task {
+                var typed = 0
+                let failure = await TrackRename.run(track: 4, from: "Old", to: "New") {
+                    typed += 1
+                    withUnsafeCurrentTask { $0?.cancel() }
+                    return attempt
+                } readName: { name }
+                return (failure, typed)
+            }.value
+        }
+        for attempt in [TrackRename.Attempt.typed, .refused("Could not bring Logic Pro to the front")] {
+            let kept = await cancelled(attempt, name: "Old")
+            XCTAssertEqual(kept.failure, "Cancelled. Track 4 still has its old name 'Old'.")
+            XCTAssertEqual(kept.typed, 1)
+        }
+        let unread = await cancelled(.typed, name: nil)
+        XCTAssertEqual(unread.failure?.hasPrefix("Cancelled. Could not read track 4"), true, unread.failure ?? "nil")
+        let renamed = await cancelled(.typed, name: "New")
+        XCTAssertNil(renamed.failure, "Logic took the name before the cancel")
+    }
+
     func testARenameSaysWhenTheOutcomeIsUnknown() async {
         let unread = await rename(names: [nil])
         XCTAssertEqual(unread.failure?.contains("may have been renamed"), true)

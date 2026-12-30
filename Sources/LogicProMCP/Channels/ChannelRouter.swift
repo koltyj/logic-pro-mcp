@@ -238,6 +238,7 @@ actor ChannelRouter {
         var errors: [String] = []
         if let unreadable { errors.append(unreadable) }
 
+        let patience = Frontmost.patience ?? Frontmost.newPatience()
         for channelID in chain where unreadable == nil || !channelID.usesLogicUI {
             guard let channel = channels[channelID] else {
                 Log.debug("Channel \(channelID.rawValue) not registered, skipping", subsystem: "router")
@@ -253,7 +254,9 @@ actor ChannelRouter {
                 }
             }
 
-            let result = await channel.execute(operation: operation, params: params)
+            let result = await Frontmost.$patience.withValue(patience) {
+                await channel.execute(operation: operation, params: params)
+            }
             switch result {
             case .success:
                 Log.debug("\(operation) succeeded via \(channelID.rawValue)", subsystem: "router")

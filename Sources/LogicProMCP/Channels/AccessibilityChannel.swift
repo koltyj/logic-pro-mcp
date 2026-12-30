@@ -282,9 +282,7 @@ actor AccessibilityChannel: Channel {
             }
         case "project.new":
             guard await ProcessUtils.ensureLogicFrontmost(),
-                  let item = ["New", "New…", "New..."].lazy.compactMap({
-                      AXLogicProElements.menuItem(path: ["File", $0])
-                  }).first else {
+                  let item = ["New", "New…", "New..."].firstValue({ AXLogicProElements.menuItem(path: ["File", $0]) }) else {
                 return .error("Could not choose File > New in Logic")
             }
             guard let app = AXLogicProElements.appRoot(),
@@ -1010,6 +1008,7 @@ actor AccessibilityChannel: Channel {
         var attempt = 0
         /// The palette hides while another app is in front. A click that was not sent is tried again.
         var blocked = 0
+        var lostFront = false
         while attempt < 2 {
             func refuse(_ reason: String) -> ChannelResult {
                 .error(attempt == 0 ? "\(reason) Color \(color) was not applied."
@@ -1058,8 +1057,11 @@ actor AccessibilityChannel: Channel {
                 return refuse(ProjectWindow.Failure.changed.rawValue)
             case .paletteCovered, .notSent:
                 blocked += 1
+                lostFront = lostFront || !ProcessUtils.isLogicProFrontmost
                 if blocked < 5, !Task.isCancelled { continue }
-                guard attempt > 0 else { return refuse("Another window is covering Logic's palette. Move it and try again.") }
+                guard attempt > 0 else {
+                    return refuse(lostFront ? "\(ProcessUtils.notInFront)." : "Another window is covering Logic's palette. Move it and try again.")
+                }
                 repeatBlocked = true
             }
             if repeatBlocked { break }
@@ -1440,8 +1442,11 @@ actor AccessibilityChannel: Channel {
         let failure = await TrackRename.run(track: index, from: track.name, to: name) {
             await typeName(name, over: track)
         } readName: {
-            await AXHelpers.poll(seconds: 1.5) { Self.currentName(of: track, or: name) == name ? name : nil }
-                ?? Self.currentName(of: track, or: name)
+            let isRenamed = await AXHelpers.poll(seconds: 1.5) { Self.currentName(of: track, or: name) == name ? true : nil }
+            if isRenamed == true { return name }
+            // A cancel ends the wait at once, and Logic may still be taking the name.
+            if Task.isCancelled { usleep(500_000) }
+            return Self.currentName(of: track, or: name)
         }
         if failure == nil { unnamedStacks.removeAll { $0.stack.shownName == track.name } }
         return failure.map { Self.dialogProblem() ?? $0 }

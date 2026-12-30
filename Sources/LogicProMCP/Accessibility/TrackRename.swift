@@ -32,8 +32,13 @@ enum TrackRename {
     ) async -> String? {
         var current: String? = oldName
         for _ in 0..<5 where current == oldName && !Task.isCancelled {
-            if case .refused(let reason) = await type() { return reason }
+            // After a cancel the steps fail for that reason alone, so only the name counts.
+            if case .refused(let reason) = await type(), !Task.isCancelled { return reason }
             current = await readName()
+        }
+        if Task.isCancelled {
+            if current == oldName { return "Cancelled. Track \(track) still has its old name '\(oldName)'." }
+            if current == nil { return "Cancelled. Could not read track \(track), so it may have been renamed. Check it in Logic." }
         }
         switch current {
         case newName: return nil
