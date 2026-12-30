@@ -179,7 +179,7 @@ enum StackList {
             guard rows[row].arrow.map({ isTopLevel($0, in: rows) }) == true else {
                 return .init(message: "\(title) is inside another stack, \(nested)", needsComparison: false)
             }
-            if let next = rows[(row + 1)...].lazy.compactMap(\.arrow).first, !isTopLevel(next, in: rows) {
+            if let next = rows[(row + 1)...].firstValue(\.arrow), !isTopLevel(next, in: rows) {
                 return .init(message: "\(title) contains another stack, \(nested)", needsComparison: false)
             }
             return refusal(at: row, in: rows)
