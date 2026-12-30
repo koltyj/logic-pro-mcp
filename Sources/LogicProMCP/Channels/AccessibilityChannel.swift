@@ -313,6 +313,9 @@ actor AccessibilityChannel: Channel {
                 return .error("Cannot find the active project's File menu command")
             }
             let before = Self.lastProjectWrite(project)
+            // In the background Logic can accept the command and do nothing.
+            guard await ProcessUtils.ensureLogicFrontmost() else { return .error("\(ProcessUtils.notInFront), so nothing was sent") }
+            guard AXLogicProElements.isMainWindow(main) else { return .error("Logic's front project changed, so nothing was sent") }
             guard AXHelpers.performAction(item, kAXPressAction) else { return .error("Logic did not accept the File menu command") }
             let outcome = await AXHelpers.poll(seconds: 5) { () -> ChannelResult? in
                 if case .open(let dialog) = AXLogicProElements.dialogScan() {
@@ -440,7 +443,7 @@ actor AccessibilityChannel: Channel {
             return .error("Cannot locate Logic's project window")
         }
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front; it disables Track menu commands in the background")
+            return .error("\(ProcessUtils.notInFront); it disables Track menu commands in the background")
         }
         if let row = change.row, let failure = await selectTracks(at: [row]) { return .error(failure) }
 
@@ -862,7 +865,7 @@ actor AccessibilityChannel: Channel {
     /// selection, `tracks` must still be the selected ones right before the press.
     private func pressMenu(_ path: [String], on tracks: [TrackID]? = nil) async -> (message: String, allowFallback: Bool)? {
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return ("Could not bring Logic Pro to the front; it disables \(path.joined(separator: " > ")) in the background", false)
+            return ("\(ProcessUtils.notInFront); it disables \(path.joined(separator: " > ")) in the background", false)
         }
         if let failure = await ProjectWindow.writeError() { return (failure, false) }
         switch menuCommand(path) {
@@ -1143,7 +1146,7 @@ actor AccessibilityChannel: Channel {
             pressStrip: { Self.pressStrip(control, of: track, to: wanted, isAnyStrip: $0) },
             isSettled: { (try? Self.bounded(Self.arrowRows).get()).map { SettledList.matchesArrows($0.map(Self.settledRow)) } ?? false },
             comeForward: {
-                guard await ProcessUtils.ensureLogicFrontmost() else { return "could not bring Logic Pro to the front" }
+                guard await ProcessUtils.ensureLogicFrontmost() else { return ProcessUtils.notInFront }
                 return await ProjectWindow.writeError()
             },
             reach: { Self.clickPoint($0.element, control, of: track) },
@@ -1171,9 +1174,10 @@ actor AccessibilityChannel: Channel {
         return nil
     }
 
-    /// A real left click, then the pointer goes back where it was. Refuses when another app's
-    /// window, such as a macOS permission prompt, is at that spot.
+    /// A real left click, then the pointer goes back where it was. Refuses when Logic is not in front,
+    /// or another app's window, such as a macOS permission prompt, is at that spot.
     private static func click(at point: CGPoint) -> Bool {
+        guard ProcessUtils.isLogicProFrontmost else { return false }
         var owner: pid_t = 0
         guard let hit = AXHelpers.element(at: point), AXUIElementGetPid(hit, &owner) == .success,
               owner == ProcessUtils.logicProPID() else {
@@ -1987,7 +1991,7 @@ extension AccessibilityChannel: StackRail {
     func flattenFolder(_ stack: TrackID) async -> StackList.Flattened {
         if let failure = await selectTracks([stack]) { return .refused(failure) }
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .refused("Could not bring Logic Pro to the front; it disables Track menu commands in the background")
+            return .refused("\(ProcessUtils.notInFront); it disables Track menu commands in the background")
         }
         if let failure = await ProjectWindow.writeError() { return .refused(failure) }
 

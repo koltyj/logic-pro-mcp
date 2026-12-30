@@ -1,18 +1,22 @@
 import Foundation
 import AppKit
+import os
 
 /// Utilities for finding and interacting with the Logic Pro process.
 enum ProcessUtils {
+    private static let lastSeen = OSAllocatedUnfairLock(initialState: LastSeen<NSRunningApplication>())
+
     /// Returns the running Logic Pro application for a supported bundle ID.
     static func logicProApp() -> NSRunningApplication? {
-        for bundleID in ServerConfig.logicProBundleIDs {
-            if let app = NSRunningApplication.runningApplications(
-                withBundleIdentifier: bundleID
-            ).first {
-                return app
-            }
-        }
-        return nil
+        let found = ServerConfig.logicProBundleIDs.lazy
+            .compactMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }.first
+        return lastSeen.withLock { $0.resolve(found) { processPath($0.processIdentifier) } }
+    }
+
+    /// The program a process runs, from the kernel. Nil once the process has ended.
+    private static func processPath(_ pid: pid_t) -> String? {
+        var buffer = [CChar](repeating: 0, count: 4 * Int(MAXPATHLEN))
+        return proc_pidpath(pid, &buffer, UInt32(buffer.count)) > 0 ? String(cString: buffer) : nil
     }
 
     /// Returns the PID of Logic Pro if running, nil otherwise.
@@ -123,23 +127,60 @@ enum ProcessUtils {
     /// posted keystrokes and greys out Track menu commands while it is in the
     /// background, so this is a precondition for both, not an optimisation.
     static func ensureLogicFrontmost() async -> Bool {
-        // Never report success once cancelled, or the caller would act on a
-        // request the client no longer wants.
-        if Task.isCancelled { return false }
-        if isLogicProFrontmost { return true }
-        guard activateLogicPro() else {
-            Log.error("activateLogicPro() failed", subsystem: "process")
-            return false
+        await Frontmost.bring(
+            isInFront: { isLogicProFrontmost }, activate: activateLogicPro,
+            pause: { try? await Task.sleep(for: .seconds($0)) }
+        )
+    }
+
+    /// Why Logic is not in front, after `ensureLogicFrontmost` gave up.
+    static var notInFront: String {
+        let app = NSWorkspace.shared.frontmostApplication
+        return Frontmost.problem(otherApp: isLogicProFrontmost ? nil : app?.localizedName)
+    }
+}
+
+/// The app found last. macOS's lookup can come back empty for an app that is running, while another app
+/// comes to the front (measured on macOS 26.7: 37 of 91,000 lookups, none without a switch).
+struct LastSeen<App: Sendable>: Sendable {
+    private var app: App?
+    private var program: String?
+
+    /// `found`, or the app seen before if its process still runs the same program.
+    mutating func resolve(_ found: App?, program programOf: (App) -> String?) -> App? {
+        if let found {
+            (app, program) = (found, programOf(found))
+        } else if let app, program == nil || programOf(app) != program {
+            self.app = nil
         }
-        for _ in 0..<20 {
-            do {
-                try await Task.sleep(for: .milliseconds(25))
-            } catch {
+        return app
+    }
+}
+
+/// Brings Logic to the front although other apps may come forward at the same time.
+enum Frontmost {
+    static let seconds = 10.0
+
+    /// Whether Logic is in front. Asks for it again when it does not get there within a second.
+    static func bring(
+        isInFront: () -> Bool, activate: () -> Bool, now: () -> Date = { Date() }, pause: (Double) async -> Void
+    ) async -> Bool {
+        let deadline = now().addingTimeInterval(seconds)
+        repeat {
+            // Never report success once cancelled, or the caller would act on a
+            // request the client no longer wants.
+            if Task.isCancelled { return false }
+            if isInFront() { return true }
+            guard activate() else {
+                Log.error("Could not activate Logic Pro", subsystem: "process")
                 return false
             }
-            if isLogicProFrontmost { return true }
-        }
-        Log.warn("Logic Pro did not become frontmost within 500ms", subsystem: "process")
-        return false
+            for _ in 0..<40 where !Task.isCancelled && !isInFront() { await pause(0.025) }
+        } while now() < deadline
+        return !Task.isCancelled && isInFront()
+    }
+
+    static func problem(otherApp: String?) -> String {
+        "Could not bring Logic Pro to the front" + (otherApp.map { " because \($0) keeps coming forward" } ?? "")
     }
 }

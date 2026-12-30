@@ -475,9 +475,7 @@ enum AXBounce {
     /// Point the save panel at `directory` with the standard Go To Folder sheet (Cmd+Shift+G).
     /// Returns the folder name the panel shows when it is not the expected one.
     static func choose(directory: String, in panel: AXUIElement) async throws -> String? {
-        guard ProcessUtils.isLogicProFrontmost || ProcessUtils.activateLogicPro() else {
-            throw BounceError("cannot bring Logic Pro to the front")
-        }
+        guard await ProcessUtils.ensureLogicFrontmost() else { throw BounceError(ProcessUtils.notInFront) }
         try await Task.sleep(for: .milliseconds(150))
         try postKeyToFrontmost(5, flags: [.maskCommand, .maskShift]) // G
         guard let field = await AXHelpers.poll(seconds: 3, {
