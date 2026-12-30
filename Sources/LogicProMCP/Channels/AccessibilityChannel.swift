@@ -283,6 +283,9 @@ actor AccessibilityChannel: Channel {
                 return .error("Cannot find the active project's File menu command")
             }
             let before = Self.lastProjectWrite(project)
+            // In the background Logic can accept the command and do nothing.
+            guard await ProcessUtils.ensureLogicFrontmost() else { return .error("\(ProcessUtils.notInFront), so nothing was sent") }
+            guard AXLogicProElements.isMainWindow(main) else { return .error("Logic's front project changed, so nothing was sent") }
             guard AXHelpers.performAction(item, kAXPressAction) else { return .error("Logic did not accept the File menu command") }
             let outcome = await AXHelpers.poll(seconds: 5) { () -> ChannelResult? in
                 if case .open(let dialog) = AXLogicProElements.dialogScan() {
@@ -410,7 +413,7 @@ actor AccessibilityChannel: Channel {
             return .error("Cannot locate Logic's project window")
         }
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front; it disables Track menu commands in the background")
+            return .error("\(ProcessUtils.notInFront); it disables Track menu commands in the background")
         }
         if let row = change.row, let failure = await selectTracks([row]) { return .error(failure) }
 
@@ -730,7 +733,7 @@ actor AccessibilityChannel: Channel {
     /// Logic greys out Track menu commands while it is in the background.
     private func pressMenu(_ path: [String]) async -> String? {
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return "Could not bring Logic Pro to the front; it disables \(path.joined(separator: " > ")) in the background"
+            return "\(ProcessUtils.notInFront); it disables \(path.joined(separator: " > ")) in the background"
         }
         return pressMenuItem(path)
     }
@@ -842,14 +845,14 @@ actor AccessibilityChannel: Channel {
         }
         let (swatch, center) = swatches[color - 1]
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front to use the color palette")
+            return .error("\(ProcessUtils.notInFront) to use the color palette")
         }
         // Logic 13's swatches report success to AXPress and do nothing, so a real click follows.
         AXHelpers.performAction(swatch, kAXPressAction)
         if await Self.undoBecomes("Undo Change Track Color", seconds: 0.5) {
             return .unverified("{\"tracks\":\(rows),\"color\":\(color)}")
         }
-        guard Self.click(at: center) else {
+        guard await ProcessUtils.ensureLogicFrontmost(), Self.click(at: center) else {
             return .error("Could not click the color; another window may be covering Logic's palette")
         }
         if await Self.undoBecomes("Undo Change Track Color", seconds: 3) {
@@ -902,9 +905,10 @@ actor AccessibilityChannel: Channel {
         return click(at: point) ? nil : "the click could not be sent"
     }
 
-    /// A real left click, then the pointer goes back where it was. Refuses when another app's
-    /// window, such as a macOS permission prompt, is at that spot.
+    /// A real left click, then the pointer goes back where it was. Refuses when Logic is not in front,
+    /// or another app's window, such as a macOS permission prompt, is at that spot.
     private static func click(at point: CGPoint) -> Bool {
+        guard ProcessUtils.isLogicProFrontmost else { return false }
         var hit: AXUIElement?
         var owner: pid_t = 0
         guard AXUIElementCopyElementAtPosition(
@@ -1002,12 +1006,13 @@ actor AccessibilityChannel: Channel {
             }
             guard let arrow = open else { return .success("{\"closed\":\(closed)}") }
             guard await ProcessUtils.ensureLogicFrontmost() else {
-                return .error("Could not bring Logic Pro to the front to close a track stack")
+                return .error("\(ProcessUtils.notInFront) to close a track stack")
             }
             // Some Logic versions close a stack on AXPress; Logic 13 needs a real click.
             AXHelpers.performAction(arrow, kAXPressAction)
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return .error("Cancelled") }
             if (AXHelpers.getValue(arrow) as? NSNumber)?.intValue == 1 {
+                guard await ProcessUtils.ensureLogicFrontmost() else { return .error("\(ProcessUtils.notInFront) to close a track stack") }
                 if let problem = Self.click(arrow) {
                     return .error("Could not close a track stack: \(problem)")
                 }
@@ -1086,7 +1091,7 @@ actor AccessibilityChannel: Channel {
         }
         if current == desired { return reply(false) }
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front to press \(buttonName)")
+            return .error("\(ProcessUtils.notInFront) to press \(buttonName)")
         }
         // Logic 13 accepts AXPress on these buttons and ignores it, so a real click follows.
         AXHelpers.performAction(button, kAXPressAction)
@@ -1101,6 +1106,7 @@ actor AccessibilityChannel: Channel {
         guard !Task.isCancelled else {
             return .error("Cancelled; \(buttonName) on track \(index) is still \(desired ? "off" : "on")")
         }
+        guard await ProcessUtils.ensureLogicFrontmost() else { return .error("\(ProcessUtils.notInFront) to press \(buttonName)") }
         if let problem = Self.click(button) {
             return .error("Could not click \(buttonName) on track \(index): \(problem)")
         }
