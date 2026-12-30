@@ -308,7 +308,7 @@ struct OrganizeDispatcher {
             let unnamed = tracks.filter { track in
                 track.isStack && SessionOrganizer.isDefaultStackName(track.name) && !plan.renames.contains { $0.index == track.id }
             }
-            let except = unnamed.isEmpty ? "" : ", but not the name of \(unnamed.count) stack\(unnamed.count == 1 ? "" : "s")"
+            let except = unnamed.isEmpty ? "" : ", but \(unnamed.count) \(unnamed.count == 1 ? "stack is" : "stacks are") not named"
             var lines = [dryRun ? "Plan (dry run, nothing changed):" : "Organized \(tracks.count) tracks\(except):"]
             for stack in unnamed {
                 lines.append("  Not named: stack \(stack.id) is still called '\(stack.name)', like a new stack in Logic. "

@@ -1441,6 +1441,7 @@ actor AccessibilityChannel: Channel {
             await AXHelpers.poll(seconds: 1.5) { Self.currentName(of: track, or: name) == name ? name : nil }
                 ?? Self.currentName(of: track, or: name)
         }
+        if failure == nil { unnamedStacks.removeAll { $0.stack.shownName == track.name } }
         return failure.map { Self.dialogProblem() ?? $0 }
     }
 

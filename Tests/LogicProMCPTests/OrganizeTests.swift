@@ -815,7 +815,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let channel = FakeLogicChannel(tracks: unnamedStacks())
         let (router, cache) = await setUp(channel)
         let result = text(await organize(params: [:], router: router, cache: cache))
-        XCTAssertTrue(result.hasPrefix("Organized 3 tracks, but not the name of 2 stacks:"), result)
+        XCTAssertTrue(result.hasPrefix("Organized 3 tracks, but 2 stacks are not named:"), result)
         XCTAssertTrue(result.contains("stack 0 is still called 'Sub 7'") && result.contains("stack 1 is still called 'Sub 12'"), result)
         let calls = await channel.calls.map(\.operation)
         XCTAssertFalse(calls.contains("track.rename"), "the user may have chosen that name")
@@ -827,7 +827,7 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         let result = text(await organize(params: [:], router: router, cache: cache))
         let renames = await channel.calls.filter { $0.operation == "track.rename" }.map(\.params)
         XCTAssertEqual(renames, [["index": "0", "name": "Synths"]])
-        XCTAssertTrue(result.contains("but not the name of 1 stack:") && result.contains("'Sub 12'"), result)
+        XCTAssertTrue(result.contains("but 1 stack is not named:") && result.contains("'Sub 12'"), result)
     }
 
     func testOnlyTheVeryStackTheServerMadeIsNamed() {
@@ -847,8 +847,8 @@ final class TrackOrganizeDispatchTests: XCTestCase {
     }
 
     func testOnlyLogicsOwnNamesAreReported() {
-        for name in ["Sub 7", "Sub 12"] { XCTAssertTrue(SessionOrganizer.isDefaultStackName(name)) }
-        for name in ["Sub", "Sub Bass", "Sub 7 L", "Drums", "sub 7x"] { XCTAssertFalse(SessionOrganizer.isDefaultStackName(name), name) }
+        for name in ["Sub 7", "Sub 12", "Sum 4"] { XCTAssertTrue(SessionOrganizer.isDefaultStackName(name)) }
+        for name in ["Sub", "Sub Bass", "Sub 7 L", "Drums", "sub 7x", "Sun 7"] { XCTAssertFalse(SessionOrganizer.isDefaultStackName(name), name) }
     }
 
     /// The indices came from a second read, which could catch a list that Logic was still changing.

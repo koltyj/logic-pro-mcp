@@ -268,8 +268,9 @@ enum SessionOrganizer {
         return names
     }
 
-    /// Whether Logic could have given a stack this name. A user can type it too.
-    static func isDefaultStackName(_ name: String) -> Bool { name.wholeMatch(of: /Sub \d+/) != nil }
+    /// Whether Logic could have given a stack this name: "Sub 7" for a folder, "Sum 4" for a summing
+    /// stack (measured on Logic 13). A user can type it too.
+    static func isDefaultStackName(_ name: String) -> Bool { name.wholeMatch(of: /Su[bm] \d+/) != nil }
 
     struct StackRow: Equatable, Sendable {
         let index: Int
