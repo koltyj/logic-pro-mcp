@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "logic-pro-mcp",
   "display_name": "Logic Pro MCP",
-  "version": "0.2.3",
+  "version": "0.3.0",
   "description": "Organize Logic Pro sessions from Claude: one call renames, colors and stacks every track. Plus transport, mixer, MIDI and project control.",
   "long_description": "logic_organize sorts every track into a group by its name (drums, bass, vocals, guitars, keys, orchestral, synths, fx), cleans up names like Audio_14.wav, gives each group its own color, and puts each group into a folder or summing track stack. Logic must be running on macOS 14 or later, with Accessibility permission granted. Save As and Quit also need Automation permission.",
   "author": { "name": "Kolton Jacobs", "url": "https://github.com/koltyj" },
