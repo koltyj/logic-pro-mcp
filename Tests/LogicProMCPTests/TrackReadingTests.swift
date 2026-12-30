@@ -52,6 +52,18 @@ final class TrackReadingTests: XCTestCase {
         XCTAssertNil(track.pan)
     }
 
+    func testAnUnreadSelectionIsNotReportedAsUnselected() throws {
+        func selected(_ focus: Any?, _ row: Bool?) throws -> Bool? {
+            var row_ = header([name("Bass"), control(kAXRadioButtonRole, "Has Focus", focus)])
+            row_.isSelected = row
+            return try XCTUnwrap(AXValueExtractors.extractTrackState(from: row_, index: 0)).isSelected
+        }
+        XCTAssertNil(try selected(nil, nil))
+        XCTAssertEqual(try selected(0, nil), false)
+        XCTAssertEqual(try selected(1, nil), true)
+        XCTAssertEqual(try selected(nil, true), true)
+    }
+
     func testATrackWithoutAReadableNameIsNotATrack() {
         var row = header([control(kAXCheckBoxRole, "Mute", 0)])
         row.description = nil

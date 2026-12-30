@@ -74,7 +74,7 @@ enum AXValueExtractors {
             isMuted: isOn(AXLabels.mute),
             isSoloed: isOn(AXLabels.solo),
             isArmed: isOn(AXLabels.recordEnable) ?? isOn(AXLabels.record),
-            isSelected: focus(in: header) ?? header.isSelected ?? false,
+            isSelected: focus(in: header) ?? header.isSelected,
             volumeDb: volume.flatMap { MixerScale.decibels(from: $0.valueDescription) }.map(MixerScale.formatDecibels),
             pan: pan.flatMap { number($0.value) }.map { MixerScale.normalizedPan(position: $0 - 64) },
             isStack: isStack,
@@ -100,19 +100,19 @@ enum AXValueExtractors {
             }
             return control.flatMap { toggleState($0.value) }
         }
-        state.isPlaying = isOn(AXLabels.play, identifier: "controlBar/playButton", legacy: ["play"]) ?? false
-        state.isRecording = isOn(AXLabels.record, identifier: "controlBar/recordButton", legacy: ["record"]) ?? false
-        state.isCycleEnabled = isOn(AXLabels.cycle, identifier: "controlBar/cycleButton", legacy: ["cycle", "loop"]) ?? false
+        state.isPlaying = isOn(AXLabels.play, identifier: "controlBar/playButton", legacy: ["play"])
+        state.isRecording = isOn(AXLabels.record, identifier: "controlBar/recordButton", legacy: ["record"])
+        state.isCycleEnabled = isOn(AXLabels.cycle, identifier: "controlBar/cycleButton", legacy: ["cycle", "loop"])
         let metronome = boxes.first {
             let text = $0.label?.lowercased() ?? ""
             return AXLabels.metronome.matches(text) || text.contains("metronome") || text.contains("click")
         }
         state.isMetronomeEnabled = metronome.flatMap { toggleState($0.value) }
-            ?? isOn(AXLabels.metronome, identifier: nil, legacy: ["metronome", "click"]) ?? false
+            ?? isOn(AXLabels.metronome, identifier: nil, legacy: ["metronome", "click"])
 
         let sliders = controls.filter { $0.role == kAXSliderRole }
         let tempo = sliders.first { AXLabels.tempo.matches($0.label) }.flatMap { number($0.value) }
-        if let tempo { state.tempo = tempo }
+        state.tempo = tempo
         /// A slider that is there but gave no number is `failed`, not hidden.
         func axis(_ name: String) -> Reading<Int> {
             guard let slider = sliders.first(where: { $0.label?.lowercased() == name }) else { return .absent }
@@ -123,15 +123,11 @@ enum AXValueExtractors {
 
         // Older Logic versions show tempo and position as text.
         let hasSliders = axes.contains { if case .absent = $0 { false } else { true } }
-        var foundTempo = tempo != nil
         for text in controls where text.role == kAXStaticTextRole {
             guard let shown = text.value as? String ?? text.title else { continue }
             let name = text.description?.lowercased() ?? ""
-            if !foundTempo, name.contains("tempo") || name.contains("bpm") {
-                if let tempo = Double(shown.replacingOccurrences(of: " BPM", with: "")) {
-                    state.tempo = tempo
-                    foundTempo = true
-                }
+            if state.tempo == nil, name.contains("tempo") || name.contains("bpm") {
+                state.tempo = Double(shown.replacingOccurrences(of: " BPM", with: ""))
             } else if !hasSliders, state.position == nil, shown.filter({ $0 == "." }).count >= 2 {
                 state.position = shown
             } else if shown.contains(":") {

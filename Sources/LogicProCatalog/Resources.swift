@@ -7,7 +7,7 @@ public enum ResourceProvider {
         Resource(
             name: "Transport State",
             uri: "logic://transport/state",
-            description: "Current transport state: playing, recording, tempo, position, cycle, metronome",
+            description: "Current transport state: playing, recording, tempo, position, cycle, metronome. Leaves out what it can't read",
             mimeType: "application/json"
         ),
         Resource(
@@ -46,7 +46,7 @@ public enum ResourceProvider {
         Resource.Template(
             uriTemplate: "logic://tracks/{index}",
             name: "Track Detail",
-            description: "Single track detail by index (including automation mode)",
+            description: "Single track detail by index",
             mimeType: "application/json"
         ),
     ]

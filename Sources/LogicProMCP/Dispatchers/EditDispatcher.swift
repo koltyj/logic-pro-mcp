@@ -45,14 +45,6 @@ struct EditDispatcher {
             let result = await router.route(operation: "edit.join")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
-        case "quantize":
-            let value = params["value"]?.stringValue ?? "1/16"
-            let result = await router.route(
-                operation: "edit.quantize",
-                params: ["value": value]
-            )
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
         case "bounce_in_place":
             let result = await router.route(operation: "edit.bounce_in_place")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
@@ -71,7 +63,7 @@ struct EditDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown edit command: \(command). Available: undo, redo, cut, copy, paste, delete, select_all, split, join, quantize, bounce_in_place, duplicate")],
+                content: [.text("Unknown edit command: \(command). Available: undo, redo, cut, copy, paste, delete, select_all, split, join, bounce_in_place, duplicate")],
                 isError: true
             )
         }

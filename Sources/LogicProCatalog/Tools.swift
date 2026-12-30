@@ -108,7 +108,7 @@ public enum LogicProTools {
         title: "Logic Pro tracks",
         description: """
             Change single tracks or a chosen set of tracks in the open Logic Pro project: select, \
-            create (audio, instrument, external MIDI, drummer), delete, duplicate, rename, mute, solo, \
+            create (audio, instrument, external MIDI), delete, duplicate, rename, mute, solo, \
             arm, set_color, and track stacks (create_stack, flatten_stack, stack_add, stack_remove). \
             Track indexes are 0-based, top to bottom; read logic://tracks first to get them. To clean \
             up a whole session at once, use logic_organize instead. delete removes the track and its \
@@ -118,7 +118,7 @@ public enum LogicProTools {
             """,
         inputSchema: schema(
             commands: [
-                "select", "create_audio", "create_instrument", "create_drummer", "create_external_midi", "input_monitoring", "delete", "duplicate", "rename", "mute", "solo", "arm", "set_color", "create_stack",
+                "select", "create_audio", "create_instrument", "create_external_midi", "input_monitoring", "delete", "duplicate", "rename", "mute", "solo", "arm", "set_color", "create_stack",
                 "flatten_stack", "stack_add", "stack_remove",
             ],
             params: """
@@ -193,7 +193,7 @@ public enum LogicProTools {
         title: "Logic Pro editing",
         description: """
             Run Logic Pro's edit commands on whatever is selected in the open project: undo, redo, \
-            cut, copy, paste, delete, select_all, split, join, quantize, bounce_in_place, duplicate. \
+            cut, copy, paste, delete, select_all, split, join, bounce_in_place, duplicate. \
             They act on the current selection and playhead, so select regions or tracks first \
             (logic_tracks select). duplicate selects everything, copies it and pastes at the playhead. \
             delete and cut remove the selection; undo reverses them.
@@ -201,11 +201,9 @@ public enum LogicProTools {
         inputSchema: schema(
             commands: [
                 "undo", "redo", "cut", "copy", "paste", "delete", "select_all", "split", "join",
-                "quantize", "bounce_in_place", "duplicate",
+                "bounce_in_place", "duplicate",
             ],
-            params: """
-                quantize: {value: "1/4", "1/8", "1/16" ...} (default "1/16"). Other commands take no params.
-                """
+            params: "Not used."
         ),
         annotations: .init(destructiveHint: true, openWorldHint: false)
     )

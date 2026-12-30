@@ -16,7 +16,6 @@ actor LogicProServer {
     private let cgEventChannel: CGEventChannel
     private let appleScriptChannel: AppleScriptChannel
     private let coreMIDIChannel: CoreMIDIChannel
-    private let oscChannel: OSCChannel
 
     init() {
         self.server = Server(
@@ -34,10 +33,6 @@ actor LogicProServer {
         // Create channel instances
         let midiEngine = MIDIEngine()
         self.coreMIDIChannel = CoreMIDIChannel(engine: midiEngine)
-
-        let oscClient = OSCClient()
-        let oscServer = OSCServer()
-        self.oscChannel = OSCChannel(client: oscClient, server: oscServer)
 
         self.axChannel = AccessibilityChannel()
         self.cgEventChannel = CGEventChannel()
@@ -163,7 +158,6 @@ actor LogicProServer {
     func start() async throws {
         // Register channels with router
         await router.register(coreMIDIChannel)
-        await router.register(oscChannel)
         await router.register(axChannel)
         await router.register(cgEventChannel)
         await router.register(appleScriptChannel)

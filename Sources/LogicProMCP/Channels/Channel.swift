@@ -47,13 +47,12 @@ enum ChannelID: String, Sendable, CaseIterable {
     case accessibility = "Accessibility"
     case cgEvent = "CGEvent"
     case appleScript = "AppleScript"
-    case osc = "OSC"
 
     /// Whether the channel acts on Logic's windows, menus or keyboard focus, which an open dialog blocks.
     var usesLogicUI: Bool {
         switch self {
         case .accessibility, .cgEvent, .appleScript: true
-        case .coreMIDI, .osc: false
+        case .coreMIDI: false
         }
     }
 }

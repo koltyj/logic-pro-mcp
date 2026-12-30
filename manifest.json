@@ -4,7 +4,7 @@
   "display_name": "Logic Pro MCP",
   "version": "0.2.3",
   "description": "Organize Logic Pro sessions from Claude: one call renames, colors and stacks every track. Plus transport, mixer, MIDI and project control.",
-  "long_description": "logic_organize sorts every track into a group by its name (drums, bass, vocals, guitars, keys, orchestral, synths, fx), cleans up names like Audio_14.wav, gives each group its own color, and puts each group into a folder or summing track stack. Logic must be running on macOS 14 or later, with Accessibility and Automation permission granted.",
+  "long_description": "logic_organize sorts every track into a group by its name (drums, bass, vocals, guitars, keys, orchestral, synths, fx), cleans up names like Audio_14.wav, gives each group its own color, and puts each group into a folder or summing track stack. Logic must be running on macOS 14 or later, with Accessibility permission granted. Save As and Quit also need Automation permission.",
   "author": { "name": "Kolton Jacobs", "url": "https://github.com/koltyj" },
   "repository": { "type": "git", "url": "https://github.com/koltyj/logic-pro-mcp" },
   "homepage": "https://github.com/koltyj/logic-pro-mcp",
@@ -21,7 +21,7 @@
     { "name": "logic_transport", "description": "Play, stop, record, tempo and position" },
     { "name": "logic_mixer", "description": "Track volume, pan and master volume" },
     { "name": "logic_midi", "description": "Send notes, chords, CC and MMC" },
-    { "name": "logic_edit", "description": "Undo, redo, cut, copy, paste, quantize and split" },
+    { "name": "logic_edit", "description": "Undo, redo, cut, copy, paste, split and join" },
     { "name": "logic_navigate", "description": "Show or hide views, zoom to fit and add markers" },
     { "name": "logic_project", "description": "New, open, save, close, launch and quit" },
     { "name": "logic_system", "description": "Health, permissions and help" }

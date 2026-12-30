@@ -46,10 +46,6 @@ struct TrackDispatcher {
             let result = await router.route(operation: "track.create_external_midi")
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
-        case "create_drummer":
-            let result = await router.route(operation: "track.create_drummer")
-            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
-
         case "delete", "duplicate":
             switch trackIndex(params) {
             case .failure(let message): return error(message)
@@ -160,7 +156,7 @@ struct TrackDispatcher {
 
         default:
             return CallTool.Result(
-                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_drummer, create_external_midi, input_monitoring, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
+                content: [.text("Unknown track command: \(command). Available: select, create_audio, create_instrument, create_external_midi, input_monitoring, delete, duplicate, rename, mute, solo, arm, set_color, create_stack, flatten_stack, stack_add, stack_remove")],
                 isError: true
             )
         }

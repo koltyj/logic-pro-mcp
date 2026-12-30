@@ -68,7 +68,6 @@ actor CGEventChannel: Channel {
         // Views
         "view.toggle_mixer":          .key(7),          // X
         "view.toggle_piano_roll":     .key(35),         // P
-        "view.toggle_library":        .key(16),         // Y
         "view.toggle_inspector":      .key(34),         // I
         "view.toggle_score_editor":   .cmdOption(35),   // Cmd+Option+P (approximate)
         "view.toggle_step_editor":    .cmdOption(34),   // Cmd+Option+I (approximate)
@@ -82,7 +81,6 @@ actor CGEventChannel: Channel {
         // Track creation
         "track.create_audio":         .cmdOption(0),    // Option+Cmd+A (approximate)
         "track.create_instrument":    .cmdOption(1),    // Option+Cmd+S (approximate)
-        "track.create_drummer":       .cmdOption(6),    // (approximate)
         "track.duplicate":            .cmd(2),          // Cmd+D
         "track.delete":               .cmd(51),         // Cmd+Delete
 
@@ -90,7 +88,6 @@ actor CGEventChannel: Channel {
         "nav.create_marker":          .cmdOption(39),   // (approximate)
         "nav.zoom_to_fit":            .key(6),          // Z
         "edit.join":                  .cmd(38),         // Cmd+J
-        "edit.quantize":              .key(44),         // Q (approximate)
         "edit.bounce_in_place":       .cmdOption(11),   // (approximate)
 
         // Automation

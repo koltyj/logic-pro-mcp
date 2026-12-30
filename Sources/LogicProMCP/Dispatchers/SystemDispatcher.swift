@@ -96,7 +96,6 @@ struct SystemDispatcher {
                   select            -> { index: Int } or { name: String }
                   create_audio      -> {} — New audio track
                   create_instrument -> {} — New software instrument track
-                  create_drummer    -> {} — New Drummer track
                   delete            -> { index: Int } — Not track stacks
                   duplicate         -> { index: Int } — Not track stacks
                   rename            -> { index: Int, name: String }
@@ -175,7 +174,6 @@ struct SystemDispatcher {
                   select_all        -> {} — Select all
                   split             -> {} — Split at playhead
                   join              -> {} — Join selected regions
-                  quantize          -> { value: String } ("1/4", "1/8", "1/16")
                   bounce_in_place   -> {} — Bounce selection to audio
                   duplicate         -> {} — Duplicate selection
                 """
@@ -185,6 +183,7 @@ struct SystemDispatcher {
                 logic_navigate commands:
                   toggle_view       -> { view: String } (mixer, piano_roll, score,
                                        step_editor, library, inspector, automation)
+                                       library is the Browser in Logic 13
                   zoom_to_fit       -> {}
                   create_marker     -> {} (Logic supplies the name)
                   get_markers       -> {}
@@ -233,7 +232,7 @@ struct SystemDispatcher {
                   logic_tracks     — Tracks (create, rename, color, stacks, mute, solo, arm...)
                   logic_mixer      — Mixer levels (volume, pan, master)
                   logic_midi       — MIDI operations (notes, CC, MMC...)
-                  logic_edit       — Editing (undo, cut, quantize...)
+                  logic_edit       — Editing (undo, cut, split...)
                   logic_navigate   — Views, zoom and markers
                   logic_project    — Project lifecycle (open, save, close...)
                   logic_system     — Diagnostics + help

@@ -40,8 +40,7 @@ actor ChannelRouter {
         "transport.toggle_count_in":  [.accessibility],
         "transport.toggle_cycle":     [.accessibility, .cgEvent],
         "transport.toggle_metronome": [.accessibility, .cgEvent],
-        // Accessibility only: it reads the tempo back. OSC is fire-and-forget and
-        // Logic ignores it unless set up as an OSC control surface, yet the send "succeeds".
+        // Accessibility only: it reads the tempo back.
         "transport.set_tempo":        [.accessibility],
         "transport.get_state":        [.accessibility],
         "transport.goto_position":    [.accessibility, .cgEvent],
@@ -54,7 +53,6 @@ actor ChannelRouter {
         "track.select":               [.accessibility],
         "track.create_audio":         [.accessibility],
         "track.create_instrument":    [.accessibility],
-        "track.create_drummer":       [.cgEvent, .accessibility],
         "track.create_external_midi": [.accessibility],
         "track.delete":               [.accessibility],
         "track.rename":               [.accessibility],
@@ -73,8 +71,7 @@ actor ChannelRouter {
         "track.close_stacks":         [.accessibility],
         "track.change_stack":         [.accessibility],
 
-        // Mixer — Accessibility only: it reads every write back. OSC sends are
-        // fire-and-forget and Logic ignores them unless set up as an OSC control surface.
+        // Mixer — Accessibility only: it reads every write back.
         "mixer.get_state":            [.accessibility],
         "mixer.set_volume":           [.accessibility],
         "mixer.set_pan":              [.accessibility],
@@ -128,7 +125,6 @@ actor ChannelRouter {
         "edit.select_all":            [.cgEvent],
         "edit.split":                 [.cgEvent],
         "edit.join":                  [.cgEvent, .accessibility],
-        "edit.quantize":              [.cgEvent, .accessibility],
         "edit.bounce_in_place":       [.cgEvent, .accessibility],
         "edit.normalize":             [.cgEvent, .accessibility],
 
@@ -151,7 +147,8 @@ actor ChannelRouter {
         "view.toggle_piano_roll":     [.cgEvent],
         "view.toggle_score_editor":   [.cgEvent, .accessibility],
         "view.toggle_step_editor":    [.cgEvent, .accessibility],
-        "view.toggle_library":        [.accessibility, .cgEvent],
+        // No key: Y opens Smart Controls in Logic 13.
+        "view.toggle_library":        [.accessibility],
         "view.toggle_inspector":      [.accessibility, .cgEvent],
 
         // Regions

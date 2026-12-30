@@ -138,13 +138,9 @@ final class LateAnswerTests: XCTestCase {
 }
 
 final class TempoRoutingTests: XCTestCase {
-    /// OSC is fire-and-forget: Logic ignores it unless it is set up as an OSC
-    /// control surface, and the send still "succeeds". Tempo must never take it.
-    func testSetTempoNeverGoesThroughOSC() async {
-        let osc = CapturingChannel(id: .osc)
+    func testSetTempoReachesTheChannelThatReadsItBack() async {
         let ax = CapturingChannel(id: .accessibility)
         let router = ChannelRouter()
-        await router.register(osc)
         await router.register(ax)
 
         let result = await TransportDispatcher.handle(
@@ -155,8 +151,6 @@ final class TempoRoutingTests: XCTestCase {
         )
 
         XCTAssertFalse(result.isError == true)
-        let oscCall = await osc.lastCall
-        XCTAssertNil(oscCall, "tempo was sent over OSC")
         let axCall = await ax.lastCall
         XCTAssertEqual(axCall?.operation, "transport.set_tempo")
         XCTAssertEqual(axCall.flatMap { TempoStepper.target(from: $0.params) }, 116)

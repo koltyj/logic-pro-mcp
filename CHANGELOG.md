@@ -16,9 +16,21 @@
 - Tempo, volume and pan report success only after reading the result back from Logic. So do play and stop when the Control Bar shows their buttons; otherwise the answer says the command was sent but not confirmed. record needs its button in the Control Bar and refuses without it. Changing tempo or a fader stops if you switch projects partway. Volume and pan need the Mixer open and a track name no other track shares. (#56)
 - Tempo, volume and pan no longer fall back to OSC, and play, stop, record and pause no longer use MMC. Logic ignores both unless it is set up for them, so the server could report a change that never happened. If the Control Bar is hidden, play and stop use Logic's own keys.
 - `logic_project` new, open, save and close check the result in Logic before reporting success. save_as does not.
-- Track delete and duplicate check that the track you asked for is the one that changed, and say what happened if it isn't. Both refuse track stacks. Creating audio, instrument and external MIDI tracks is confirmed from the track list; create_drummer is sent as a shortcut and not confirmed.
+- Track delete and duplicate check that the track you asked for is the one that changed, and say what happened if it isn't. Both refuse track stacks. Creating audio, instrument and external MIDI tracks is confirmed from the track list.
 - Commands that lose their target return an error. mute, solo, arm and rename used to act on the first track, goto_position on bar 1, toggle_view on the Mixer, and MIDI commands sent note 60 or value 0.
 - `logic://transport/state` leaves out the parts of the position Logic doesn't show. `logic://tracks` reports each track's `volumeDb` and `pan` from its header; `volume` was always 0 and is gone. Tracks and strips leave out any control Logic doesn't show or can't read, instead of reporting it as off or 0.
+- Some response fields changed, so check any script that reads them:
+
+  | Response | Removed or renamed | Now left out when Logic doesn't show it or it can't be read |
+  |---|---|---|
+  | `logic://transport/state` | `isPaused` and `sampleRate` are gone | `isPlaying`, `isRecording`, `isCycleEnabled`, `isMetronomeEnabled`, `tempo`, `position`, `timePosition` |
+  | `logic://tracks` | `volume` is now `volumeDb`, as text | `isMuted`, `isSoloed`, `isArmed`, `isSelected`, `volumeDb`, `pan` |
+  | `logic://mixer` | `sends` is gone. `volume` and `pan` use the units set_volume and set_pan take, and `volumeDb` is new | `volume`, `volumeDb`, `pan`, `eqEnabled`, `plugins` |
+  | `logic://project/info` | `bitDepth` is gone | `sampleRate`, `tempo`, `timeSignature`, `trackCount` |
+  | `logic://system/health` and `health` | The OSC channel is gone from `channels` | |
+  | mute, solo, arm | `toggled` is now `muted`, `soloed` or `armed`. `name` and `changed` are new | |
+  | set_tempo, set_volume, set_pan, set_master_volume, toggle_cycle, toggle_metronome | JSON is now a sentence that says what Logic shows | |
+
 - `logic_navigate` create_marker no longer takes a name. Logic supplies it.
 - While Logic shows a dialog, commands stop and quote it instead of acting behind it. MIDI and MMC commands still go through.
 - `logic://mixer` returns an error when the Mixer is closed. It used to return an empty list or old values. `logic://project/info` reads the time signature from Logic and the sample rate from the saved project. It leaves out what it can't read, including the sample rate while there are unsaved changes. It always said 44.1 kHz, 24-bit and 4/4 before.
@@ -62,18 +74,17 @@
 - `logic_tracks` mute, solo and arm set the state you ask for. They used to toggle it, so "unmute track 3" could mute it. If the current state can't be read, they return an error instead of guessing. (#39)
 - `install.sh` piped through `curl | bash` always takes the checksummed release download. It used to fall back to the parent of the current folder and could build and `sudo install` whatever Swift package was there. (#40)
 - The server no longer crashes when it receives a large batch of MIDI. It also keeps SysEx messages longer than 256 bytes whole, including ones macOS delivers in several pieces. A SysEx over 1 MiB is dropped. (#58)
-- Incoming MIDI and OSC no longer pile up in memory while the server runs.
+- Incoming MIDI no longer piles up in memory while the server runs.
 - Release binaries are signed with a Developer ID certificate on both the Apple Silicon and Intel halves. In 0.2.3 the Intel half was unsigned, which may be why macOS ignored the Accessibility permission. After updating from 0.2.3 or earlier, remove LogicProMCP from the Accessibility list and add it again. Later releases should keep the permission. (#57, #58)
 - `install.sh` source builds are signed on both halves too, but ad-hoc, so macOS may ask you to grant Accessibility again after each rebuild. (#58)
-- A malformed OSC packet no longer crashes the server. (#57)
+- toggle_view library presses its button in the Control Bar, which opens the Browser in Logic 13. It used to press Y, which opens Smart Controls there. If the button is hidden, it says so.
 - The Accessibility help now tells Claude Desktop users to add LogicProMCP itself instead of a terminal app. (#57)
-
-### Security
-
-- The OSC listener on UDP port 7000 accepts packets only from this Mac. It used to accept them from the whole local network. If you send OSC to it from another device, that no longer works. (#57)
 
 ### Removed
 
+- The OSC channel and its listener on UDP port 7000. No command uses it any more, and nothing read what it received. In 0.2.3 it accepted packets from the whole local network, and a malformed one could crash the server. (#57)
+- `logic_edit` quantize. It opened Go To Position and ignored its value, and Logic 13 has no menu command that takes one.
+- `logic_tracks` create_drummer. It sent a guessed shortcut that was never confirmed.
 - `logic_transport` set_cycle_range, which always returned an error. (#37)
 
 ## 0.2.3 - 2026-12-03
