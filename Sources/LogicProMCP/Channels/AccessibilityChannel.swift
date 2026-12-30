@@ -247,9 +247,7 @@ actor AccessibilityChannel: Channel {
             }
         case "project.new":
             guard await ProcessUtils.ensureLogicFrontmost(),
-                  let item = ["New", "New…", "New..."].lazy.compactMap({
-                      AXLogicProElements.menuItem(path: ["File", $0])
-                  }).first else {
+                  let item = ["New", "New…", "New..."].firstValue({ AXLogicProElements.menuItem(path: ["File", $0]) }) else {
                 return .error("Could not choose File > New in Logic")
             }
             guard let app = AXLogicProElements.appRoot(),
