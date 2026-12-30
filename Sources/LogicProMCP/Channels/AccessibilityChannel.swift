@@ -166,6 +166,11 @@ actor AccessibilityChannel: Channel {
             return await setTrackToggle(params: params, control: .record, name: "Record", stateKey: "armed")
         case "track.rename":
             return await renameTrack(params: params)
+        case "track.get_unnamed_stacks":
+            let window = ProjectWindow.target
+            return encodeResult(unnamedStacks.filter {
+                window.map { [here = $0.window] in CFEqual(here.window, $0.window) && here.project == $0.project } ?? false
+            }.map(\.stack))
         case "track.close_color_windows":
             closeColorWindows()
             return .success("{}")
@@ -864,19 +869,23 @@ actor AccessibilityChannel: Channel {
     /// Logic greys out Track menu commands while it is in the background. When the command acts on the
     /// selection, `tracks` must still be the selected ones right before the press.
     private func pressMenu(_ path: [String], on tracks: [TrackID]? = nil) async -> (message: String, allowFallback: Bool)? {
-        guard await ProcessUtils.ensureLogicFrontmost() else {
-            return ("\(ProcessUtils.notInFront); it disables \(path.joined(separator: " > ")) in the background", false)
-        }
-        if let failure = await ProjectWindow.writeError() { return (failure, false) }
-        switch menuCommand(path) {
-        case .failure(let failure): return (failure.message, true)
-        case .success(let item):
+        let label = path.joined(separator: " > ")
+        for _ in 0..<5 {
+            guard await ProcessUtils.ensureLogicFrontmost() else { break }
+            if let failure = await ProjectWindow.writeError() { return (failure, false) }
+            let command = menuCommand(path)
             if let failure = await ProjectWindow.writeError() { return (failure, false) }
             if let tracks, !Self.isSelection(tracks) {
-                return ("The selection changed in Logic, so \(path.joined(separator: " > ")) was not pressed. Try again.", false)
+                return ("The selection changed in Logic, so \(label) was not pressed. Try again.", false)
             }
-            return AXHelpers.performAction(item, kAXPressAction) ? nil : ("Failed to press \(path.joined(separator: " > "))", true)
+            // Another app came forward, which also greys the command out. Nothing is pressed yet.
+            guard ProcessUtils.isLogicProFrontmost else { continue }
+            switch command {
+            case .failure(let failure): return (failure.message, true)
+            case .success(let item): return AXHelpers.performAction(item, kAXPressAction) ? nil : ("Failed to press \(label)", true)
+            }
         }
+        return ("\(ProcessUtils.notInFront); it disables \(label) in the background", false)
     }
 
     private func menuCommand(_ path: [String]) -> Result<AXUIElement, AXFailure> {
@@ -951,6 +960,9 @@ actor AccessibilityChannel: Channel {
         }
     }
 
+    /// Stacks this server made and could not name.
+    private var unnamedStacks: [(window: ProjectWindow, stack: UnnamedStack)] = []
+
     /// The color palette and undo history, when this server opened them.
     private var openedPalette: AXUIElement?
     private var openedUndoLog: AXUIElement?
@@ -987,7 +999,10 @@ actor AccessibilityChannel: Channel {
         var repeatBlocked = false
         // Logic 13's swatches ignore AXPress, so this is a real click. A click that changes nothing
         // is repeated once, so a lost click is not mistaken for a color the tracks already had.
-        for attempt in 0..<2 {
+        var attempt = 0
+        /// The palette hides while another app is in front. A click that was not sent is tried again.
+        var blocked = 0
+        while attempt < 2 {
             func refuse(_ reason: String) -> ChannelResult {
                 .error(attempt == 0 ? "\(reason) Color \(color) was not applied."
                     : "\(reason) Color \(color) was clicked once before that, so it may already have been applied to tracks \(rows).")
@@ -995,7 +1010,10 @@ actor AccessibilityChannel: Channel {
             let palette: AXUIElement
             switch await trackPalette() {
             case .success(let found): palette = found
-            case .failure(let failure): return refuse("\(failure.message).")
+            case .failure(let failure):
+                blocked += 1
+                if blocked < 5, !Task.isCancelled, !ProcessUtils.isLogicProFrontmost { continue }
+                return refuse("\(failure.message).")
             }
             let swatches = Self.swatches(in: palette)
             guard swatches.indices.contains(color - 1) else {
@@ -1031,6 +1049,8 @@ actor AccessibilityChannel: Channel {
             case .projectChanged:
                 return refuse(ProjectWindow.Failure.changed.rawValue)
             case .paletteCovered, .notSent:
+                blocked += 1
+                if blocked < 5, !Task.isCancelled { continue }
                 guard attempt > 0 else { return refuse("Another window is covering Logic's palette. Move it and try again.") }
                 repeatBlocked = true
             }
@@ -1050,6 +1070,7 @@ actor AccessibilityChannel: Channel {
             }
             if change == nil, let now = log() { change = UndoLog.change(from: before, to: now) }
             guard case .nothing? = change else { break }
+            attempt += 1
         }
         if case .recordedForRegions? = change {
             return .error("Logic colored regions with Color \(color) instead of tracks \(rows). Choose Edit > Undo Change Region Color in Logic.")
@@ -1215,13 +1236,18 @@ actor AccessibilityChannel: Channel {
         case .success(let rows): stacksBefore = Self.stacks(in: rows)
         case .failure(let failure): return .failed(failure.message)
         }
-        if let failure = await pressMenu(["Track", "Create Track Stack…"], on: targets.tracks) {
-            return .failed(failure.message)
-        }
-        // Logic 13 labels the choice "Folder stack"; earlier versions use "Folder Stack".
-        var kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel)
-        if kind == nil {
-            kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel.capitalized)
+        var kind: AXUIElement?
+        for _ in 0..<3 {
+            if let failure = await pressMenu(["Track", "Create Track Stack…"], on: targets.tracks) {
+                return .failed(failure.message)
+            }
+            // Logic 13 labels the choice "Folder stack"; earlier versions use "Folder Stack".
+            kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel)
+            if kind == nil {
+                kind = await waitForDialogControl(role: kAXRadioButtonRole, label: kindLabel.capitalized)
+            }
+            // Logic drops the command when another app comes forward at that moment.
+            guard kind == nil, !Task.isCancelled, case .clear = AXLogicProElements.dialogScan() else { break }
         }
         if let failure = await ProjectWindow.writeError() { return .failed(await abandonStackDialog(failure)) }
         guard let kind, AXHelpers.performAction(kind, kAXPressAction) else {
@@ -1243,6 +1269,9 @@ actor AccessibilityChannel: Channel {
             return .unnamed("Logic created a track stack but its row could not be found, so it was not named")
         }
         if let name, !name.isEmpty, let failure = await renameTrack(stack, at: stackIndex, to: name) {
+            if let window = ProjectWindow.target {
+                unnamedStacks.append((window, UnnamedStack(shownName: stack.name, name: name, trackCount: rows.count)))
+            }
             return .unnamed("Created the stack at track \(stackIndex) but could not name it: \(failure)")
         }
         // The next command works from this list.

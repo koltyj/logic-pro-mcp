@@ -253,6 +253,24 @@ enum SessionOrganizer {
         return hits.map(\.id)
     }
 
+    /// New names for stacks the server made and could not name. Only a closed stack that still has the name
+    /// Logic gave it and as many tracks as it was made with is certainly that stack.
+    static func names(for unnamed: [UnnamedStack], in tracks: [TrackState]) -> [Int: String] {
+        var names: [Int: String] = [:]
+        for stack in unnamed {
+            let shown = tracks.indices.filter { tracks[$0].name == stack.shownName }
+            guard shown.count == 1, let row = shown.first, tracks[row].isStack, let number = tracks[row].number,
+                  row + 1 < tracks.count, let next = tracks[row + 1].number, next - number - 1 == stack.trackCount,
+                  !tracks.contains(where: { $0.name.lowercased() == stack.name.lowercased() }),
+                  !names.values.contains(stack.name) else { continue }
+            names[tracks[row].id] = stack.name
+        }
+        return names
+    }
+
+    /// Whether Logic could have given a stack this name. A user can type it too.
+    static func isDefaultStackName(_ name: String) -> Bool { name.wholeMatch(of: /Sub \d+/) != nil }
+
     struct StackRow: Equatable, Sendable {
         let index: Int
         let name: String
@@ -329,4 +347,11 @@ enum SessionOrganizer {
         let dy = zip(ys, ys.dropFirst()).map { $1 - $0 }.min() ?? 20
         return onGrid.map { ($0.0, CGPoint(x: $0.1.x + dx / 2 - 2, y: $0.1.y - dy / 2 + 1.5)) }
     }
+}
+
+/// A stack this server made, which still had the name Logic gave it when naming failed.
+struct UnnamedStack: Codable, Equatable, Sendable {
+    let shownName: String
+    let name: String
+    let trackCount: Int
 }

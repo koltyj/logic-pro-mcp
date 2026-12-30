@@ -23,14 +23,15 @@ enum TrackRename {
         case refused(String)
     }
 
-    /// Type the name and read it back, once more only if the track still has its old name.
+    /// Type the name and read it back, again only if the track still has its old name. Logic closes the
+    /// name editor when another app comes forward, which can happen more than once.
     /// Returns why the track is not renamed, or nil.
     static func run(
         track: Int, from oldName: String, to newName: String, isolation: isolated (any Actor)? = #isolation,
         type: () async -> Attempt, readName: () async -> String?
     ) async -> String? {
         var current: String? = oldName
-        for _ in 0..<2 where current == oldName {
+        for _ in 0..<5 where current == oldName && !Task.isCancelled {
             if case .refused(let reason) = await type() { return reason }
             current = await readName()
         }
