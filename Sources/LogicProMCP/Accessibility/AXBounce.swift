@@ -318,9 +318,13 @@ enum AXBounce {
                 let name = (staged.outputPath as NSString).lastPathComponent
                 throw BounceError("\(reason). Logic's save panel showed the folder as '\(otherFolder)', so the export may be there, named \(name)")
             }
-            throw BounceError("\(reason). " + staged.discardStaged(
-                stillRendering: isRendering(staged, app: app, projectPath: projectPath)
-            ))
+            let outcome = stopRender(of: staged, app: app, projectPath: projectPath)
+            let state = switch outcome {
+            case .stopped: "Logic's render was stopped. "
+            case .alreadyFinished: "Logic was not rendering any more. "
+            case .stillRendering: ""
+            }
+            throw BounceError("\(reason). \(state)" + staged.discardStaged(stillRendering: outcome == .stillRendering))
         }
     }
 
@@ -337,14 +341,46 @@ enum AXBounce {
         throw BounceError("could not confirm that \(path) is still Logic's front project, so nothing was bounced")
     }
 
-    /// Whether Logic may still be writing the staged file: its progress window is up, or the file is growing.
-    private static func isRendering(_ staged: BounceRequest, app: AXUIElement, projectPath: String) -> Bool {
-        func sizes() -> [NSNumber?] {
-            staged.stagedFiles().map { (try? FileManager.default.attributesOfItem(atPath: $0))?[.size] as? NSNumber }
+    /// End the render that writes the staged file. Its progress window has no button, only the text
+    /// "To cancel, press Command-Period (⌘-.)" (measured on Logic 13).
+    private static func stopRender(of staged: BounceRequest, app: AXUIElement, projectPath: String) -> RenderStop.Outcome {
+        RenderStop.run(
+            look: {
+                let look = AXReadBudget.run(seconds: 8) { () -> RenderStop.Look<AXUIElement> in
+                    if let window = progressWindow(app) { return staged.stagedFiles().isEmpty ? .unclear : .rendering(window) }
+                    return projectWindowRestored(app, projectPath: projectPath) ? .idle : .unclear
+                }
+                return (try? look.get()) ?? .unclear
+            },
+            files: {
+                staged.stagedFiles().reduce(into: [:]) { sizes, path in
+                    sizes[path] = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
+                }
+            },
+            cancel: { window in
+                if !ProcessUtils.isLogicProFrontmost {
+                    _ = ProcessUtils.activateLogicPro()
+                    usleep(300_000)
+                }
+                guard let shown: AXUIElement = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute), CFEqual(shown, window),
+                      let pid = ProcessUtils.logicProPID() else { return false }
+                return (try? postKeyToFrontmost(47, flags: [.maskCommand], onlyTo: pid)) != nil // Period
+            }
+        )
+    }
+
+    /// The modal window Logic shows while it renders. Logic renders one bounce at a time, and takes up to
+    /// half a second to answer each read meanwhile (measured on Logic 13), so this asks as little as it can.
+    private static func progressWindow(_ app: AXUIElement) -> AXUIElement? {
+        let focused: AXUIElement? = AXHelpers.getAttribute(app, kAXFocusedWindowAttribute)
+        guard let window = focused, AXHelpers.getAttribute(window, kAXModalAttribute) == true else { return nil }
+        var hasBar = false
+        for part in AXHelpers.getChildren(window) {
+            let read = AXSnapshot.read(part, depth: 0)
+            hasBar = hasBar || read.role == kAXProgressIndicatorRole
+            if hasBar, (read.value as? String)?.contains("⌘-.") == true { return window }
         }
-        let before = sizes()
-        usleep(500_000)
-        return before != sizes() || !projectWindowRestored(app, projectPath: projectPath)
+        return nil
     }
 
     // MARK: - Dialog
@@ -475,9 +511,7 @@ enum AXBounce {
     /// Point the save panel at `directory` with the standard Go To Folder sheet (Cmd+Shift+G).
     /// Returns the folder name the panel shows when it is not the expected one.
     static func choose(directory: String, in panel: AXUIElement) async throws -> String? {
-        guard ProcessUtils.isLogicProFrontmost || ProcessUtils.activateLogicPro() else {
-            throw BounceError("cannot bring Logic Pro to the front")
-        }
+        guard await ProcessUtils.ensureLogicFrontmost() else { throw BounceError(ProcessUtils.notInFront) }
         try await Task.sleep(for: .milliseconds(150))
         try postKeyToFrontmost(5, flags: [.maskCommand, .maskShift]) // G
         guard let field = await AXHelpers.poll(seconds: 3, {
@@ -540,10 +574,15 @@ enum AXBounce {
                 return path
             }
         }
-        let written = request.stagedFiles().map { ($0 as NSString).lastPathComponent }
-        let found = written.isEmpty ? "" : ". Logic wrote \(written.joined(separator: ", ")); "
+        throw BounceError("timed out after \(Int(request.timeoutSeconds))s waiting for \(request.outputPath)"
+            + splitHint(written: request.stagedFiles(), expected: request.outputPath))
+    }
+
+    /// Only files under other names can be one file per channel.
+    static func splitHint(written: [String], expected: String) -> String {
+        guard !written.isEmpty, !written.contains(expected) else { return "" }
+        return ". Logic wrote \(written.map { ($0 as NSString).lastPathComponent }.joined(separator: ", ")); "
             + "if that is one file per channel, set Format to Interleaved in the Bounce dialog"
-        throw BounceError("timed out after \(Int(request.timeoutSeconds))s waiting for \(request.outputPath)\(found)")
     }
 
     static func projectWindowRestored(_ app: AXUIElement, projectPath: String) -> Bool {
@@ -568,8 +607,8 @@ enum AXBounce {
     /// The save panel is drawn by a separate system process
     /// (openAndSavePanelService), so events posted to Logic Pro's PID never
     /// reach it. A HID-level event goes to whatever is frontmost, so this
-    /// refuses to post unless Logic Pro is the active app.
-    static func postKeyToFrontmost(_ keyCode: CGKeyCode, flags: CGEventFlags) throws {
+    /// refuses to post unless Logic Pro is the active app. Logic's own windows take events for its PID.
+    static func postKeyToFrontmost(_ keyCode: CGKeyCode, flags: CGEventFlags, onlyTo pid: pid_t? = nil) throws {
         guard ProcessUtils.isLogicProFrontmost else {
             throw BounceError("Logic Pro is no longer the front app; not sending keystrokes elsewhere")
         }
@@ -580,7 +619,8 @@ enum AXBounce {
         }
         down.flags = flags
         up.flags = flags
-        down.post(tap: .cghidEventTap)
-        up.post(tap: .cghidEventTap)
+        for event in [down, up] {
+            if let pid { event.postToPid(pid) } else { event.post(tap: .cghidEventTap) }
+        }
     }
 }

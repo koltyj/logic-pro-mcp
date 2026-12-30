@@ -162,9 +162,16 @@ struct OrganizeDispatcher {
             }
         }
 
+        var names = options.names
+        if options.stack && !options.dryRun && tracks.contains(where: \.isStack),
+           case .success(let list) = await router.route(operation: "track.get_unnamed_stacks"),
+           let unnamed = try? JSONDecoder().decode([UnnamedStack].self, from: Data(list.utf8)) {
+            names.merge(SessionOrganizer.names(for: unnamed, in: tracks)) { asked, _ in asked }
+        }
+
         let plan = SessionOrganizer.plan(
             tracks: tracks,
-            nameOverrides: options.names,
+            nameOverrides: names,
             categoryOverrides: options.categories,
             colorOverrides: options.colors,
             rename: options.rename,
@@ -298,7 +305,15 @@ struct OrganizeDispatcher {
         var colorOutcomes: [String] = []
 
         func summary() -> String {
-            var lines = [dryRun ? "Plan (dry run, nothing changed):" : "Organized \(tracks.count) tracks:"]
+            let unnamed = tracks.filter { track in
+                track.isStack && SessionOrganizer.isDefaultStackName(track.name) && !plan.renames.contains { $0.index == track.id }
+            }
+            let except = unnamed.isEmpty ? "" : ", but \(unnamed.count) \(unnamed.count == 1 ? "stack is" : "stacks are") not named"
+            var lines = [dryRun ? "Plan (dry run, nothing changed):" : "Organized \(tracks.count) tracks\(except):"]
+            for stack in unnamed {
+                lines.append("  Not named: stack \(stack.id) is still called '\(stack.name)', like a new stack in Logic. "
+                    + "It was left alone, because the server can't tell whether you chose that name. Name it with logic_tracks rename.")
+            }
             if closedExisting { lines.append("Closed existing stacks. Track indices below reflect the closed stacks.") }
             for track in tracks {
                 let group = plan.categories[track.id]?.rawValue ?? "output, left alone"

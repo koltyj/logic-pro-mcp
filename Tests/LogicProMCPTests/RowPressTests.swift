@@ -57,6 +57,27 @@ final class RowPressTests: XCTestCase {
         XCTAssertEqual(screen.clicked.count, 1, "a click that may have worked is not repeated")
     }
 
+    /// Nothing is clicked while another app is in front. That ended the command, although nothing was sent.
+    func testAClickThatWasNotSentIsTriedAgain() async {
+        var isOn = false, tries = 0
+        let outcome = await RowPress.set(
+            to: true, ready: { nil }, find: { 0 }, state: { _ in isOn }, pressStrip: { _ in .unavailable }, isSettled: { true },
+            comeForward: { nil }, reach: { _ in .zero },
+            click: { _ in
+                tries += 1
+                isOn = tries == 3
+                return isOn
+            }, reveal: { _ in }, pause: { _ in }
+        )
+        XCTAssertEqual(outcome, .done)
+        XCTAssertEqual(tries, 3)
+        let never = await RowPress.set(
+            to: true, ready: { nil }, find: { 0 }, state: { _ in false }, pressStrip: { _ in .unavailable }, isSettled: { true },
+            comeForward: { nil }, reach: { _ in .zero }, click: { _ in false }, reveal: { _ in }, pause: { _ in }
+        )
+        guard case .notSent = never else { return XCTFail("\(never)") }
+    }
+
     /// The pause returns at once after a cancel, so 20 reads ran back to back.
     func testACancelStopsTheReadsAfterAPress() async {
         let (outcome, reads) = await Task {

@@ -167,7 +167,7 @@ final class TrackEditTests: XCTestCase {
         XCTAssertFalse(isEditor(inList: true, nil, y: 209), "the editor is still opening")
     }
 
-    private func rename(names: [String?], attempts: [TrackRename.Attempt] = [.typed, .typed]) async -> (failure: String?, typed: Int) {
+    private func rename(names: [String?], attempts: [TrackRename.Attempt] = Array(repeating: .typed, count: 5)) async -> (failure: String?, typed: Int) {
         var names = names, typed = 0
         let failure = await TrackRename.run(track: 4, from: "Old", to: "New") {
             typed += 1
@@ -178,16 +178,23 @@ final class TrackEditTests: XCTestCase {
         return (failure, typed)
     }
 
-    func testARenameIsRepeatedOnceAndOnlyWhileTheOldNameShows() async {
+    /// Another app came forward during both attempts, and the new stack kept the name 'Sub 7'.
+    func testARenameSurvivesMoreThanOneInterruption() async {
+        let result = await rename(names: ["Old", "Old", "Old", "New"])
+        XCTAssertNil(result.failure)
+        XCTAssertEqual(result.typed, 4)
+    }
+
+    func testARenameIsRepeatedOnlyWhileTheOldNameShows() async {
         let first = await rename(names: ["New"])
         XCTAssertNil(first.failure)
         XCTAssertEqual(first.typed, 1)
         let second = await rename(names: ["Old", "New"])
         XCTAssertNil(second.failure)
         XCTAssertEqual(second.typed, 2)
-        let never = await rename(names: ["Old", "Old"])
+        let never = await rename(names: Array(repeating: "Old", count: 5))
         XCTAssertEqual(never.failure, "Logic kept the old name 'Old' for track 4")
-        XCTAssertEqual(never.typed, 2)
+        XCTAssertEqual(never.typed, 5)
         let other = await rename(names: ["Someone else's"])
         XCTAssertEqual(other.typed, 1, "a name that changed some other way is not typed over")
         XCTAssertNotNil(other.failure)

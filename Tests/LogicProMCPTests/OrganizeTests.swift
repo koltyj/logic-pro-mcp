@@ -801,6 +801,56 @@ final class TrackOrganizeDispatchTests: XCTestCase {
         }
     }
 
+    /// Closed stacks: 'Sub 7' holds tracks 8 and 9, and 'Sub 12' holds 13.
+    private func unnamedStacks() -> [TrackState] {
+        [("Sub 7", 7), ("Sub 12", 12)].enumerated().map {
+            var stack = numbered($0, $1.0, $1.1)
+            stack.isStack = true
+            return stack
+        } + [numbered(2, "Stereo Out", 14)]
+    }
+
+    /// The answer was "Organized 14 tracks" with 'Sub 7' and 'Sub 9' still there.
+    func testAStackWithLogicsNameIsReportedAndLeftAlone() async {
+        let channel = FakeLogicChannel(tracks: unnamedStacks())
+        let (router, cache) = await setUp(channel)
+        let result = text(await organize(params: [:], router: router, cache: cache))
+        XCTAssertTrue(result.hasPrefix("Organized 3 tracks, but 2 stacks are not named:"), result)
+        XCTAssertTrue(result.contains("stack 0 is still called 'Sub 7'") && result.contains("stack 1 is still called 'Sub 12'"), result)
+        let calls = await channel.calls.map(\.operation)
+        XCTAssertFalse(calls.contains("track.rename"), "the user may have chosen that name")
+    }
+
+    func testAStackTheServerCouldNotNameIsNamedByTheNextRun() async {
+        let channel = FakeLogicChannel(tracks: unnamedStacks(), unnamed: [.init(shownName: "Sub 7", name: "Synths", trackCount: 4)])
+        let (router, cache) = await setUp(channel)
+        let result = text(await organize(params: [:], router: router, cache: cache))
+        let renames = await channel.calls.filter { $0.operation == "track.rename" }.map(\.params)
+        XCTAssertEqual(renames, [["index": "0", "name": "Synths"]])
+        XCTAssertTrue(result.contains("but 1 stack is not named:") && result.contains("'Sub 12'"), result)
+    }
+
+    func testOnlyTheVeryStackTheServerMadeIsNamed() {
+        let tracks = unnamedStacks()
+        func names(_ shown: String, _ name: String, _ count: Int, in tracks: [TrackState]) -> [Int: String] {
+            SessionOrganizer.names(for: [.init(shownName: shown, name: name, trackCount: count)], in: tracks)
+        }
+        XCTAssertEqual(names("Sub 7", "Synths", 4, in: tracks), [0: "Synths"])
+        XCTAssertEqual(names("Sub 7", "Synths", 3, in: tracks), [:], "it holds other tracks now")
+        XCTAssertEqual(names("Sub 9", "Synths", 4, in: tracks), [:], "gone, or named by the user")
+        XCTAssertEqual(names("Sub 7", "Stereo Out", 4, in: tracks), [:], "the name is taken")
+        var loose = tracks
+        loose[0].isStack = false
+        XCTAssertEqual(names("Sub 7", "Synths", 4, in: loose), [:], "a track, not a stack")
+        XCTAssertEqual(names("Sub 7", "Synths", 4, in: tracks + [numbered(3, "Sub 7", 15)]), [:], "two of that name")
+        XCTAssertEqual(names("Sub 12", "FX", 1, in: Array(tracks.prefix(2))), [:], "its tracks can't be counted")
+    }
+
+    func testOnlyLogicsOwnNamesAreReported() {
+        for name in ["Sub 7", "Sub 12", "Sum 4"] { XCTAssertTrue(SessionOrganizer.isDefaultStackName(name)) }
+        for name in ["Sub", "Sub Bass", "Sub 7 L", "Drums", "sub 7x", "Sun 7"] { XCTAssertFalse(SessionOrganizer.isDefaultStackName(name), name) }
+    }
+
     /// The indices came from a second read, which could catch a list that Logic was still changing.
     func testRecoveryCallOnlyClosesStacksAndReturnsNewIndices() async {
         var drums = track(0, "Drums")
@@ -941,6 +991,7 @@ private actor FakeLogicChannel: Channel {
     private var openMembers = Set<String>()
     private let failing: String?
     private let failReadback: Bool
+    private let unnamed: [UnnamedStack]
     /// Track lists to return from successive reads, for flows whose Logic-side
     /// effect the fake does not model. Empty means serve `tracks`.
     private var script: [[TrackState]]
@@ -951,7 +1002,8 @@ private actor FakeLogicChannel: Channel {
 
     init(tracks: [TrackState], failing: String? = nil,
          script: [[TrackState]] = [], selected: [Int] = [], failReadback: Bool = false,
-         colorChanged: Bool? = true) {
+         colorChanged: Bool? = true, unnamed: [UnnamedStack] = []) {
+        self.unnamed = unnamed
         self.tracks = tracks
         self.failing = failing
         self.failReadback = failReadback
@@ -992,6 +1044,8 @@ private actor FakeLogicChannel: Channel {
             let rows = params["indices"].map { $0.split(separator: ",").compactMap { Int($0) } } ?? selected
             let changed = colorChanged.map { ",\"changed\":\($0)" } ?? ""
             return .unverified("{\"tracks\":\(rows),\"color\":\(params["color"] ?? "0")\(changed)}")
+        case "track.get_unnamed_stacks":
+            return .success(String(decoding: try! JSONEncoder().encode(unnamed), as: UTF8.self))
         case "track.close_stacks":
             if failing == "close_new_stacks" && !openMembers.isEmpty { return .error("Stack stayed open") }
             tracks.removeAll { openMembers.contains($0.name) && !$0.isStack }

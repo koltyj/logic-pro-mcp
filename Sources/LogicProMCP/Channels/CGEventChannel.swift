@@ -118,7 +118,7 @@ actor CGEventChannel: Channel {
             // Activate only once the request is known to be actionable, so an
             // invalid call does not steal the user's active application.
             guard await ProcessUtils.ensureLogicFrontmost() else {
-                return .error("Could not bring Logic Pro to the front; it would discard the keystroke")
+                return .error("\(ProcessUtils.notInFront); it would discard the keystroke")
             }
             guard postKeyEvent(keyCode: 44, flags: [], pid: pid) else {
                 return .error("Failed to open Go To Position")
@@ -132,7 +132,7 @@ actor CGEventChannel: Channel {
             // discard the remaining events while postKeyEvent still reported
             // success. Re-check rather than assume the earlier activation held.
             guard await ProcessUtils.ensureLogicFrontmost() else {
-                return .error("Could not bring Logic Pro to the front; it would discard the keystroke")
+                return .error("\(ProcessUtils.notInFront); it would discard the keystroke")
             }
             guard postText(position, pid: pid), postKeyEvent(keyCode: 36, flags: [], pid: pid) else {
                 return .terminal("Failed to enter Go To Position value")
@@ -145,7 +145,7 @@ actor CGEventChannel: Channel {
         }
 
         guard await ProcessUtils.ensureLogicFrontmost() else {
-            return .error("Could not bring Logic Pro to the front; it would discard the keystroke")
+            return .error("\(ProcessUtils.notInFront); it would discard the keystroke")
         }
 
         let stopWindow = operation == "transport.stop" ? AXLogicProElements.mainWindow() : nil

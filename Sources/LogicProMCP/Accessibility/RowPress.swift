@@ -79,7 +79,11 @@ enum RowPress {
             }
             repeats = point == last ? repeats + 1 : 0
             if repeats >= (settled ? 1 : 5) {
-                guard click(point) else { return .notSent("the click could not be sent") }
+                // Another app can come forward in between. Nothing was sent, so look again.
+                guard click(point) else {
+                    (problem, last) = ("the click could not be sent", nil)
+                    continue
+                }
                 isSent = true
             }
             last = point
