@@ -36,30 +36,28 @@ enum SessionOrganizer {
             }
         }
 
-        /// Checked in `allCases` order, so "Lead Vox" is vocals before "lead" makes it a synth
-        /// and "Bass Synth" is bass. Keywords of 3+ letters match the start of a word
-        /// ("kick2", "vocals"); shorter ones must be the whole word ("oh", "bv").
         var keywords: [String] {
             switch self {
             case .vocals:
-                ["vox", "vocal", "voc", "voice", "bgv", "bv", "adlib", "harmony", "harm", "choir", "singer", "rap"]
+                ["vox", "vocal", "voc", "voice", "bgv", "bv", "lv", "voz", "whisper", "ooh", "adlib", "harmony", "harm", "choir", "singer", "rap"]
             case .drums:
-                ["kick", "kik", "snare", "snr", "hat", "hihat", "hh", "tom", "cymbal", "crash", "ride", "overhead",
-                 "oh", "drum", "clap", "rim", "perc", "shaker", "tamb", "conga", "bongo", "cowbell", "break", "room"]
+                ["kick", "kik", "kk", "sn", "snare", "snr", "hat", "hihat", "hh", "tom", "cymbal", "crash", "ride", "overhead",
+                 "oh", "drum", "clap", "rim", "perc", "shaker", "tamb", "conga", "bongo", "cowbell", "break", "room",
+                 "taiko", "bombo", "caja", "cassa"]
             case .bass:
-                ["bass", "sub", "808", "bs"]
+                ["bass", "sub", "808", "bs", "reese"]
             case .guitars:
-                ["gtr", "guitar", "acoustic", "strat", "tele", "riff"]
+                ["gtr", "agtr", "egtr", "acgtr", "guitar", "gitar", "acoustic", "strat", "tele", "riff"]
             case .keys:
-                ["piano", "keys", "key", "rhodes", "wurli", "organ", "epiano", "ep", "clav"]
+                ["piano", "pno", "rhds", "hammond", "b3", "celest", "keys", "key", "rhodes", "wurli", "organ", "epiano", "ep", "clav"]
             case .orchestral:
                 ["string", "violin", "viola", "cello", "orch", "brass", "horn", "trumpet", "trombone", "sax",
-                 "flute", "woodwind", "harp"]
+                 "flute", "woodwind", "harp", "vln", "vla", "vc", "tbn", "hrn", "clarinet", "timp", "tuba", "contrab"]
             case .synths:
-                ["synth", "pad", "lead", "pluck", "arp", "saw", "juno", "moog", "serum", "chord", "bell"]
+                ["synth", "pad", "leads", "303", "pluck", "arp", "saw", "juno", "moog", "serum", "chord", "bell"]
             case .fx:
                 ["fx", "sfx", "riser", "impact", "sweep", "noise", "whoosh", "uplifter", "downlifter", "reverse",
-                 "verb", "reverb", "delay", "atmos", "foley"]
+                 "verb", "reverb", "delay", "atmos", "foley", "braam", "gunshot", "crackle"]
             case .other:
                 []
             }
@@ -70,20 +68,60 @@ enum SessionOrganizer {
     /// only count when no instrument word matched, so "Verse Pad" stays a synth.
     static let sectionWords = ["hook", "verse", "chorus", "bridge", "prechorus", "intro", "outro", "backing", "dbl", "double"]
 
+    /// Match word starts for keywords of three or more characters. Short codes
+    /// require a whole word, a number or a studio suffix such as L, R or Dbl.
     static func category(name: String, type: TrackType) -> Category {
-        let words = name.lowercased()
-            .split(whereSeparator: { !$0.isLetter && !$0.isNumber })
-            .map(String.init)
+        let fields = name.components(separatedBy: " - ")
+        if fields.count >= 3, let last = fields.last, last.first?.isNumber == true,
+           let instrument = match(last, sections: false) { return instrument }
+        return match(name, sections: true) ?? (type == .drummer ? .drums : .other)
+    }
+
+    private static func match(_ name: String, sections: Bool) -> Category? {
+        func tokens(_ label: String) -> [String] {
+            label.lowercased().split { !$0.isLetter && !$0.isNumber }.map { raw -> String in
+                let word = raw.hasPrefix("808") || raw == "303" ? raw : raw.drop(while: \.isNumber)
+                if word.hasPrefix("lead"), word.count > 4, word != "leads" { return String(word.dropFirst(4)) }
+                return String(word)
+            }.filter { !["breakdown", "subtle", "telephone"].contains($0) }
+        }
+        let split = name.replacing(/([\p{Ll}\d])(\p{Lu})/) { "\($0.1) \($0.2)" }
+        let parts = tokens(split)
+        let words = split == name ? parts : parts + tokens(name)
         func matches(_ keywords: [String]) -> Bool {
-            keywords.contains { keyword in
-                words.contains { keyword.count >= 3 ? $0.hasPrefix(keyword) : $0 == keyword }
+            words.contains { word in
+                keywords.contains { key in
+                    guard word.hasPrefix(key) else { return false }
+                    if key.count >= 3 { return true }
+                    let suffix = word.dropFirst(key.count)
+                    return suffix.allSatisfy(\.isNumber) || ["l", "r", "s", "dbl"].contains(suffix)
+                }
             }
         }
-        if let category = Category.allCases.first(where: { matches($0.keywords) }) {
-            return category
+        let groups = Category.allCases.filter { matches($0.keywords) }
+        let phrases = words + zip(parts, parts.dropFirst()).map(+)
+        func phrase(_ prefixes: String...) -> Bool {
+            phrases.contains { word in prefixes.contains { word.hasPrefix($0) } }
         }
-        if matches(sectionWords) { return .vocals }
-        return type == .drummer ? .drums : .other
+        if phrase("roomtone") { return .fx }
+        if phrase("vocalpad", "vocalsynth") { return .synths }
+        if phrase("bassoon", "bassclar", "basstbn", "basstrombone", "basssax", "bassflute", "coranglais") { return .orchestral }
+        if phrase("bassdrum", "808kick", "808snare") { return .drums }
+        if phrase("synthbass", "stringbass") || groups == [.bass, .guitars] { return .bass }
+        if phrase("grandpiano", "electricpiano") { return .keys }
+        if phrase("adlib") { return .vocals }
+        if phrase("lapsteel", "pedalsteel") { return .guitars }
+        if groups.count > 1 {
+            let modifiers = ["acoustic", "riff", "room", "break", "key", "harm", "harmony", "sub", "808"]
+            let instruments = groups.filter { group in
+                group != .synths && group != .fx && matches(group.keywords.filter { !modifiers.contains($0) })
+            }
+            if instruments.count > 1 { return .other }
+            if let instrument = instruments.first { return instrument }
+            if let sound = groups.first(where: { $0 == .synths || $0 == .fx }) { return sound }
+        }
+        if let group = groups.first { return group }
+        return sections && matches(sectionWords) ? .vocals : nil
     }
 
     /// The output and master tracks belong to no instrument group.
@@ -96,16 +134,13 @@ enum SessionOrganizer {
     /// Strip bounce/export clutter from a track name: audio extensions,
     /// underscores, Logic's " copy" suffix and doubled spaces.
     static func cleanName(_ name: String) -> String {
-        var result = name
-        for ext in [".wav", ".aif", ".aiff", ".mp3", ".caf", ".flac", ".m4a"]
-        where result.lowercased().hasSuffix(ext) {
-            result = String(result.dropLast(ext.count))
+        var result = name.split { $0.isWhitespace || $0 == "_" }.joined(separator: " ")[...]
+        let suffixes = [".wav", ".aif", ".aiff", ".mp3", ".caf", ".flac", ".m4a", " copy"]
+        while let suffix = suffixes.first(where: { result.suffix($0.count).lowercased() == $0 }) {
+            result.removeLast(suffix.count)
+            while result.last == " " { result.removeLast() }
         }
-        result = result.replacingOccurrences(of: "_", with: " ")
-        while result.lowercased().hasSuffix(" copy") {
-            result = String(result.dropLast(5))
-        }
-        return result.split(separator: " ", omittingEmptySubsequences: true).joined(separator: " ")
+        return String(result)
     }
 
     struct Rename: Equatable, Sendable {
@@ -146,9 +181,19 @@ enum SessionOrganizer {
         var finalNames: [Int: String] = [:]
         var renames: [Rename] = []
         var categories: [Int: Category] = [:]
+        var taken = Set((tracks.map(\.name) + nameOverrides.values).map { $0.lowercased() })
         for track in tracks where !isOutput(track) {
-            let cleaned = rename ? cleanName(track.name) : track.name
-            let newName = nameOverrides[track.id] ?? (cleaned.isEmpty ? track.name : cleaned)
+            var newName = track.name
+            if let exact = nameOverrides[track.id] {
+                newName = exact
+            } else if rename && !track.isStack {
+                let cleaned = cleanName(track.name)
+                var candidate = track
+                candidate.name = cleaned
+                if !cleaned.isEmpty, !isOutput(candidate), taken.insert(cleaned.lowercased()).inserted {
+                    newName = cleaned
+                }
+            }
             finalNames[track.id] = newName
             if newName != track.name {
                 renames.append(Rename(index: track.id, name: newName))
@@ -208,9 +253,29 @@ enum SessionOrganizer {
         return hits.map(\.id)
     }
 
+    /// New names for stacks the server made and could not name. Only a closed stack that still has the name
+    /// Logic gave it and as many tracks as it was made with is certainly that stack.
+    static func names(for unnamed: [UnnamedStack], in tracks: [TrackState]) -> [Int: String] {
+        var names: [Int: String] = [:]
+        for stack in unnamed {
+            let shown = tracks.indices.filter { tracks[$0].name == stack.shownName }
+            guard shown.count == 1, let row = shown.first, tracks[row].isStack, let number = tracks[row].number,
+                  row + 1 < tracks.count, let next = tracks[row + 1].number, next - number - 1 == stack.trackCount,
+                  !tracks.contains(where: { $0.name.lowercased() == stack.name.lowercased() }),
+                  !names.values.contains(stack.name) else { continue }
+            names[tracks[row].id] = stack.name
+        }
+        return names
+    }
+
+    /// Whether Logic could have given a stack this name: "Sub 7" for a folder, "Sum 4" for a summing
+    /// stack (measured on Logic 13). A user can type it too.
+    static func isDefaultStackName(_ name: String) -> Bool { name.wholeMatch(of: /Su[bm] \d+/) != nil }
+
     struct StackRow: Equatable, Sendable {
         let index: Int
         let name: String
+        var id: TrackID?
     }
 
     /// Row of the one stack header that appeared between two reads of the
@@ -230,35 +295,42 @@ enum SessionOrganizer {
         return nil
     }
 
-    /// True when the Mixer's first strips are the tracks' strips in track order.
-    /// The Mixer adds output and master strips after them, and in some views
-    /// puts other strips in between, which would make a strip index name a
-    /// different track. A stack's strip keeps its old name after the stack is
-    /// renamed (measured on Logic 13), so stack rows may differ.
-    static func mixerMatchesTracks(stripNames: [String], trackNames: [String], stackRows: Set<Int> = []) -> Bool {
-        guard !trackNames.isEmpty, stripNames.count == trackNames.count else { return false }
-        return trackNames.indices.allSatisfy { stackRows.contains($0) || stripNames[$0] == trackNames[$0] }
-    }
-
-    /// Track numbers inside each closed stack, keyed by the stack's own number:
-    /// the numbers between the stack and the next visible track.
-    static func stackContents(_ tracks: [TrackState]) -> [Int: ClosedRange<Int>] {
-        var contents: [Int: ClosedRange<Int>] = [:]
-        for (row, track) in tracks.enumerated() where track.isStack {
-            guard let number = track.number, row + 1 < tracks.count,
-                  let next = tracks[row + 1].number, next > number + 1 else { continue }
-            contents[number] = (number + 1)...(next - 1)
+    /// The Mixer strip of each track, or nil when the strips do not follow the track list at all.
+    /// A track's entry is nil when no strip, or more than one, could be its own.
+    /// The Mixer lists strips in track order, with strips that have no track, such as a bus or a VCA,
+    /// among or after them. A stack's strip can keep its old name after the stack is renamed, and
+    /// flattening a stack leaves a strip with its name behind (both measured on Logic 13), so a stack
+    /// is matched to the strips that carry Logic's track stack button. Names decide only when no
+    /// strip shows that button.
+    static func mixerStrips(
+        stripNames: [String], stackStrips: Set<Int> = [], trackNames: [String], stackRows: Set<Int> = []
+    ) -> [Int?]? {
+        guard !trackNames.isEmpty else { return nil }
+        func matches(_ row: Int, _ strip: Int) -> Bool {
+            if stackRows.contains(row), !stackStrips.isEmpty { return stackStrips.contains(strip) }
+            return stripNames[strip] == trackNames[row] && !stackStrips.contains(strip)
         }
-        return contents
-    }
-
-    /// Track numbers to stack again after flattening stack `stack` (which
-    /// deletes its main track, so every later number drops by one).
-    /// Nil when nothing would be left in the stack.
-    static func rebuildNumbers(stack: Int, contents: ClosedRange<Int>, adding: [Int], removing: [Int]) -> [Int]? {
-        let kept = Set(contents).union(adding).subtracting(removing)
-        guard !kept.isEmpty else { return nil }
-        return kept.sorted().map { $0 > stack ? $0 - 1 : $0 }
+        // A stack without any strip of its own must not hide the strips of the other tracks.
+        let rows = trackNames.indices.filter { row in
+            !stackRows.contains(row) || stripNames.indices.contains { matches(row, $0) }
+        }
+        // The first and the last strip each track can have. If they agree, there is only one.
+        var first: [Int: Int] = [:], last: [Int: Int] = [:]
+        var strip = 0
+        for row in rows {
+            while strip < stripNames.count, !matches(row, strip) { strip += 1 }
+            guard strip < stripNames.count else { return nil }
+            first[row] = strip
+            strip += 1
+        }
+        strip = stripNames.count - 1
+        for row in rows.reversed() {
+            while strip >= 0, !matches(row, strip) { strip -= 1 }
+            guard strip >= 0 else { return nil }
+            last[row] = strip
+            strip -= 1
+        }
+        return trackNames.indices.map { first[$0] == last[$0] ? first[$0] : nil }
     }
 
     /// Palette swatches in color order (top row left to right, then the next
@@ -276,4 +348,11 @@ enum SessionOrganizer {
         let dy = zip(ys, ys.dropFirst()).map { $1 - $0 }.min() ?? 20
         return onGrid.map { ($0.0, CGPoint(x: $0.1.x + dx / 2 - 2, y: $0.1.y - dy / 2 + 1.5)) }
     }
+}
+
+/// A stack this server made, which still had the name Logic gave it when naming failed.
+struct UnnamedStack: Codable, Equatable, Sendable {
+    let shownName: String
+    let name: String
+    let trackCount: Int
 }

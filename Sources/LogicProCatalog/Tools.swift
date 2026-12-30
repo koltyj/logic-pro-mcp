@@ -62,9 +62,12 @@ public enum LogicProTools {
             synths, fx, other ("other" is colored but never stacked). Use this for a whole session; \
             use logic_tracks for one track or a hand-picked set. Run with dry_run first on a new \
             session: it returns the plan and changes nothing. Then call again with dry_run: false. \
-            Returns a text report of every rename, color and stack. Closes any open stacks first, \
-            brings Logic to the front and clicks in it while it runs. If a rename, color or stack \
-            step fails, it stops and reports what it already changed.
+            Applying a plan brings Logic to the front and clicks in it. It closes open stacks first, \
+            which hides their members and changes track indices. A preview leaves stacks open. \
+            If any are open, run logic_organize({params: {rename: false, color: false, stack: false}}) \
+            to close them and get the new indices before using names or categories. Returns a report \
+            of every rename, color and stack. On failure it lists completed and skipped steps and \
+            the visible tracks when available. Changes already made stay in the project.
             """,
         inputSchema: [
             "type": "object",
@@ -109,8 +112,8 @@ public enum LogicProTools {
             arm, set_color, and track stacks (create_stack, flatten_stack, stack_add, stack_remove). \
             Track indexes are 0-based, top to bottom; read logic://tracks first to get them. To clean \
             up a whole session at once, use logic_organize instead. delete removes the track and its \
-            regions. delete and duplicate refuse track stacks. flatten_stack, stack_add and stack_remove refuse summing stacks, because \
-            ungrouping one deletes its channel strip and plug-ins. Color and stack commands bring \
+            regions. delete and duplicate refuse track stacks. flatten_stack, stack_add and stack_remove work only on \
+            folder stacks and refuse summing stacks. Color and stack commands bring \
             Logic to the front.
             """,
         inputSchema: schema(
@@ -121,7 +124,8 @@ public enum LogicProTools {
             params: """
                 select: {index} or {name}. rename: {index, name}. mute/solo/arm/input_monitoring: {index, enabled}. \
                 delete/duplicate: {index}. set_color: {indices: [Int], color: 1-96} (Logic's palette, \
-                4 rows of 24, top-left is 1). create_stack: {indices: [Int], kind: "folder"|"summing", \
+                4 rows of 24, top-left is 1); answers changed: true when Logic recorded it, false when the \
+                tracks already had it. create_stack: {indices: [Int], kind: "folder"|"summing", \
                 name?}. flatten_stack: {index} of the stack's main track. stack_add/stack_remove: \
                 {stack, indices}. set_color and create_stack accept {use_selection: true} instead of \
                 indices. create_* take no params.

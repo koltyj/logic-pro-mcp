@@ -150,6 +150,8 @@ enum AXValueExtractors {
         extractSelectedState(header) ?? focus(in: AXSnapshot.read(header, depth: headerDepth))
     }
 
+    static func rowSelection(_ row: AXSnapshot) -> Bool? { row.isSelected ?? focus(in: row) }
+
     private static func focus(in header: AXSnapshot) -> Bool? {
         header.descendants.first { $0.role == kAXRadioButtonRole && AXLabels.hasFocus.matches($0.description) }
             .flatMap { $0.isSelected ?? toggleState($0.value) }
@@ -195,14 +197,15 @@ enum AXValueExtractors {
         return !header.children.isEmpty && header.children.allSatisfy { $0.role != nil } ? false : nil
     }
 
+    /// Whether a stack is open, from its arrow. Absent for a track that is not a stack.
+    static func stackIsOpen(_ header: AXSnapshot) -> Reading<Bool> {
+        guard let arrow = header.children.first(where: { $0.role == kAXDisclosureTriangleRole }) else { return .absent }
+        return (arrow.value as? NSNumber).map { .value($0.intValue == 1) } ?? .failed
+    }
+
     /// Logic labels each track header "Track 19 “Reverb”".
     static func trackNumber(fromHeaderDescription description: String?) -> Int? {
         guard let description, description.hasPrefix("Track ") else { return nil }
         return Int(description.dropFirst(6).prefix { $0.isNumber })
-    }
-
-    /// Open (1) or closed (0) state of a stack's disclosure arrow; nil for other tracks.
-    static func stackArrow(_ header: AXUIElement) -> AXUIElement? {
-        AXHelpers.findChild(of: header, role: kAXDisclosureTriangleRole)
     }
 }

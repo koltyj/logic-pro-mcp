@@ -110,13 +110,7 @@ struct TrackDispatcher {
             case .success(let parsed): targets = parsed
             case .failure(let message): return error(message)
             }
-            let result = await router.route(
-                operation: "track.set_color",
-                params: targets.merging(["color": String(color)]) { $1 }
-            )
-            if result.isSuccess {
-                await recordColor(color, rows: coloredRows(result.message), router: router, cache: cache)
-            }
+            let result = await setColor(color, on: targets, router: router, cache: cache)
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         case "create_stack":
@@ -145,11 +139,6 @@ struct TrackDispatcher {
             case .success(let parsed): index = parsed
             case .failure(let message): return error(message)
             }
-            let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(index)])
-            guard kind.isSuccess else { return error(kind.message) }
-            guard kind.message.contains("\"folder\"") else {
-                return error("Track \(index) is a summing stack. Flattening it deletes its channel strip and plugins, so do it in Logic if you mean to.")
-            }
             let result = await router.route(operation: "track.flatten_stack", params: ["index": String(index)])
             return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
@@ -164,13 +153,10 @@ struct TrackDispatcher {
             case .success(let parsed): indices = parsed
             case .failure(let message): return error(message)
             }
-            return await changeStackMembers(
-                stack: stack,
-                adding: command == "stack_add" ? indices : [],
-                removing: command == "stack_remove" ? indices : [],
-                router: router,
-                cache: cache
-            )
+            let result = await router.route(operation: "track.change_stack", params: [
+                "index": String(stack), command == "stack_add" ? "adding" : "removing": indices.map(String.init).joined(separator: ","),
+            ])
+            return CallTool.Result(content: [.text(result.message)], isError: !result.isSuccess)
 
         default:
             return CallTool.Result(
@@ -219,10 +205,23 @@ struct TrackDispatcher {
         return .failure("indices is required (or use_selection: true)")
     }
 
-    /// Rows the channel reports it colored: `{"tracks":[0,1],...}`.
-    static func coloredRows(_ message: String) -> [Int] {
-        struct Colored: Decodable { let tracks: [Int] }
-        return (try? JSONDecoder().decode(Colored.self, from: Data(message.utf8)))?.tracks ?? []
+    /// Color tracks, and remember the color if Logic recorded the change. `keepWindows` leaves the
+    /// palette open for the next color; `track.close_color_windows` closes it.
+    static func setColor(
+        _ color: Int, on targets: [String: String], keepWindows: Bool = false, router: ChannelRouter, cache: StateCache
+    ) async -> ChannelResult {
+        var params = targets
+        params["color"] = String(color)
+        if keepWindows { params["keep_windows"] = "true" }
+        let result = await router.route(operation: "track.set_color", params: params)
+        if result.isSuccess, let answer = colorResult(result.message), answer.changed == true {
+            await recordColor(color, rows: answer.tracks, router: router, cache: cache)
+        }
+        return result
+    }
+
+    static func colorResult(_ message: String) -> TrackColorResult? {
+        try? JSONDecoder().decode(TrackColorResult.self, from: Data(message.utf8))
     }
 
     /// Record a color against the tracks now at `rows`. Re-reads Logic first,
@@ -248,104 +247,14 @@ struct TrackDispatcher {
         guard let tracks = try? JSONDecoder().decode([TrackState].self, from: Data(result.message.utf8)) else {
             return .failure("Could not read the track list")
         }
-        // Remembered colors belong to one project.
-        if await cache.hasAssignedColors { await noteProject(router: router, cache: cache) }
-        return .success(await cache.updateTracks(tracks))
+        return .success(await remember(tracks, router: router, cache: cache))
     }
 
-    /// Logic has no command that moves a track into or out of a stack, so this
-    /// flattens the folder stack and stacks the new set of tracks again. It works
-    /// in Logic's track numbers, which stay put while stacks open and close.
-    /// Summing stacks are refused: flattening one deletes its channel strip and plugins.
-    private static func changeStackMembers(
-        stack: Int,
-        adding: [Int],
-        removing: [Int],
-        router: ChannelRouter,
-        cache: StateCache
-    ) async -> CallTool.Result {
-        let before: [TrackState]
-        switch await refreshTracks(router: router, cache: cache) {
-        case .success(let fresh): before = fresh
-        case .failure(let message): return error(message)
-        }
-        guard before.indices.contains(stack), before[stack].isStack, let stackNumber = before[stack].number else {
-            return error("Track \(stack) is not a track stack")
-        }
-        if let bad = (adding + removing).first(where: { !before.indices.contains($0) || $0 == stack || before[$0].number == nil }) {
-            return error("Track \(bad) cannot be moved in or out of stack \(stack)")
-        }
-        if let nested = adding.first(where: { before[$0].isStack }) {
-            return error("Track \(nested) is a stack itself")
-        }
-        let addNumbers = adding.compactMap { before[$0].number }
-        let removeNumbers = removing.compactMap { before[$0].number }
-
-        let closed = await router.route(operation: "track.close_stacks")
-        guard closed.isSuccess else { return error(closed.message) }
-        let tracks: [TrackState]
-        switch await refreshTracks(router: router, cache: cache) {
-        case .success(let fresh): tracks = fresh
-        case .failure(let message): return error(message)
-        }
-        let contents = SessionOrganizer.stackContents(tracks)
-        guard let stackRow = tracks.firstIndex(where: { $0.number == stackNumber }) else {
-            return error("Could not find stack \(stack) again after closing the stacks")
-        }
-        // A closed stack's tracks are the numbers it skips. Nothing follows the last stack, so its
-        // tracks are counted from the list read before it was closed, and again once it is flat.
-        let isLast = stackRow == tracks.count - 1
-        let lastSeen = before.compactMap(\.number).max() ?? stackNumber
-        let members = contents[stackNumber]
-            ?? (isLast && lastSeen > stackNumber ? (stackNumber + 1)...lastSeen : nil)
-        guard isLast || members != nil else {
-            return error("Could not count the tracks in stack \(stack)")
-        }
-        if let outsider = removeNumbers.first(where: { members?.contains($0) != true }) {
-            return error("Track number \(outsider) is not in stack \(stack)")
-        }
-        if let taken = addNumbers.first(where: { number in contents.values.contains { $0.contains(number) } }) {
-            return error("Track number \(taken) is already in a stack")
-        }
-        let kind = await router.route(operation: "track.get_stack_kind", params: ["index": String(stackRow)])
-        guard kind.isSuccess else { return error(kind.message) }
-        guard kind.message.contains("\"folder\"") else {
-            return error("Stack \(stack) is a summing stack. Rebuilding it would delete its channel strip and plugins, so add or remove its tracks in Logic by dragging.")
-        }
-        func rebuilt(_ members: ClosedRange<Int>) -> [Int]? {
-            SessionOrganizer.rebuildNumbers(
-                stack: stackNumber, contents: members, adding: addNumbers, removing: removeNumbers
-            )
-        }
-        if let members, rebuilt(members) == nil {
-            return error("That would leave stack \(stack) empty. Use flatten_stack to remove the stack.")
-        }
-        let flattened = await router.route(operation: "track.flatten_stack", params: ["index": String(stackRow)])
-        guard flattened.isSuccess else { return error(flattened.message) }
-        let loose: [TrackState]
-        switch await refreshTracks(router: router, cache: cache) {
-        case .success(let fresh): loose = fresh
-        case .failure(let message): return error("Flattened stack \(stack) but could not read the tracks again: \(message)")
-        }
-        // Flattening removed the stack's own track, so the last member's number is one lower now.
-        let lastLoose = (loose.compactMap(\.number).max() ?? 0) + 1
-        let finalMembers = isLast && lastLoose > stackNumber ? (stackNumber + 1)...lastLoose : members
-        guard let newNumbers = finalMembers.flatMap(rebuilt) else {
-            return error("Flattened stack \(stack) but could not count its tracks. They are loose, in their original order.")
-        }
-        let rows = newNumbers.compactMap { number in loose.firstIndex { $0.number == number } }
-        guard rows.count == newNumbers.count else {
-            return error("Flattened stack \(stack) but could not find all of its tracks again. They are loose, in their original order.")
-        }
-        let created = await router.route(operation: "track.create_stack", params: [
-            "indices": rows.map(String.init).joined(separator: ","),
-            "kind": "folder",
-            "name": before[stack].name,
-        ])
-        guard created.isSuccess else {
-            return error("Flattened stack \(stack) but could not rebuild it (\(created.message)). Its tracks are now loose, in their original order.")
-        }
-        return CallTool.Result(content: [.text(created.message)], isError: false)
+    /// Put a list read from Logic into the cache. Returns it with the remembered colors.
+    static func remember(_ tracks: [TrackState], router: ChannelRouter, cache: StateCache) async -> [TrackState] {
+        // Remembered colors belong to one project.
+        if await cache.hasAssignedColors { await noteProject(router: router, cache: cache) }
+        return await cache.updateTracks(tracks)
     }
 
     private static func error(_ message: String) -> CallTool.Result {

@@ -66,10 +66,12 @@ actor ChannelRouter {
         "track.set_arm":              [.accessibility],
         "track.duplicate":            [.accessibility],
         "track.set_color":            [.accessibility],
+        "track.close_color_windows":  [.accessibility],
+        "track.get_unnamed_stacks":   [.accessibility],
         "track.create_stack":         [.accessibility],
         "track.flatten_stack":        [.accessibility],
-        "track.get_stack_kind":       [.accessibility],
         "track.close_stacks":         [.accessibility],
+        "track.change_stack":         [.accessibility],
 
         // Mixer — Accessibility only: it reads every write back. OSC sends are
         // fire-and-forget and Logic ignores them unless set up as an OSC control surface.
@@ -144,6 +146,8 @@ actor ChannelRouter {
 
         // Views — keyboard toggle
         "view.toggle_mixer":          [.accessibility, .cgEvent],
+        "view.show_mixer":            [.accessibility],
+        "view.hide_mixer":            [.accessibility],
         "view.toggle_piano_roll":     [.cgEvent],
         "view.toggle_score_editor":   [.cgEvent, .accessibility],
         "view.toggle_step_editor":    [.cgEvent, .accessibility],
@@ -225,6 +229,8 @@ actor ChannelRouter {
         let needsWindow = operation == "nav.get_markers" || !operation.contains(".get_")
         if needsWindow, chain.contains(where: \.usesLogicUI), !operation.hasPrefix("dialog."),
            operation != "plugin.list", operation != "project.bounce_export",
+           // Closing the server's own windows also forgets them, so an open dialog must not skip it.
+           operation != "track.close_color_windows",
            let block = dialogBlocker?() {
             switch block {
             case .dialog(let reason): return .error(reason)

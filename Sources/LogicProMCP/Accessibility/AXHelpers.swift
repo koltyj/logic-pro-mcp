@@ -248,6 +248,13 @@ enum AXHelpers {
         return attempt()
     }
 
+    /// The element a click at this point would reach, in whichever app is on top there.
+    static func element(at point: CGPoint) -> AXUIElement? {
+        var hit: AXUIElement?
+        let result = AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y), &hit)
+        return result == .success ? hit : nil
+    }
+
     /// Scroll the nearest scroll area so that `element` is in the middle of it. Logic reports rows
     /// it has scrolled away at their off-screen position, where a click would hit something else.
     static func reveal(_ element: AXUIElement) {

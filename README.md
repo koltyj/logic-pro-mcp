@@ -24,7 +24,9 @@ logic_organize({params: {dry_run: true}})     # show the plan, change nothing
 2. **Colors.** Gives each group its own Logic palette color.
 3. **Stacks.** Puts every group (except other) with 2 or more loose tracks into a named track stack ("Drums", "Vocals"...). Folder stacks by default, summing stacks with `stack_kind: "summing"`.
 
-You can fix anything it gets wrong in the same call, inside `params`: `names: {"3": "Kick In"}`, `categories: {"7": "fx"}`, `colors: {"drums": 2}`, or switch a step off with `rename: false`, `color: false` or `stack: false`. If a step fails, it stops and reports what it already did.
+You can fix anything it gets wrong in the same call, inside `params`: `names: {"3": "Kick In"}`, `categories: {"7": "fx"}`, `colors: {"drums": 2}`, or switch a step off with `rename: false`, `color: false` or `stack: false`. If a step fails, the report lists completed and skipped steps and the visible tracks when available. Changes already made stay in the project.
+
+A preview leaves stacks open. Applying the plan closes them first, which hides their members and changes track indices. If any stacks are open, run `logic_organize({params: {rename: false, color: false, stack: false}})` to close them and get the new indices before using `names` or `categories`.
 
 ### What's supported
 
@@ -42,14 +44,14 @@ You can fix anything it gets wrong in the same call, inside `params`: `names: {"
 Notes on how these work:
 
 - **Colors are numbered 1 to 96.** Logic's color palette has 4 rows of 24 swatches. Number 1 is the top-left swatch, and the count goes left to right, top row first. The top row has the brightest colors.
-- **Color readback is limited.** Logic does not report a track's color to Accessibility. `logic://tracks` shows the colors this server set; colors set by hand in Logic show as `null`.
+- **Color readback is limited.** Logic does not report a track's color to Accessibility. `logic://tracks` shows the colors this server set; colors set by hand in Logic show as `null`. `set_color` checks Logic's Undo History instead, so it briefly opens that window. It answers `changed: true` when Logic recorded the color and `changed: false` when it recorded nothing, usually because the track already had that color. Regions keep their colors, but coloring a track deselects them.
 - **Adding to or removing from a stack** works by ungrouping the folder stack and stacking the new set of tracks again, because Logic has no "move into stack" command.
-- **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them, because ungrouping a summing stack deletes its channel strip and plugins.
+- **Summing stacks are protected.** `flatten_stack`, `stack_add` and `stack_remove` refuse them. Flattening one in Logic removes only the grouping: the bus, plug-ins, fader, sends and routing stay, and one Undo restores the group. To tell the two apart, the server compares the stack with an audio or instrument track, and needs Volume, Pan and Record Enable shown in the track headers (Track > Configure Track Header). Of the other header options, show only Input Monitoring, Mute and Solo. Otherwise these commands refuse and change nothing.
 - **One command at a time.** Track and organize calls queue behind each other, so two calls sent at once can't act on each other's selection.
-- **Stack membership** comes from Logic's track numbers. A closed stack hides its tracks, so they show up as the numbers it skips. `stack_add`, `stack_remove` and `logic_organize` close open stacks first.
+- **Stack membership** comes from Logic's track numbers. A closed stack hides its tracks, so they show up as the numbers it skips. `stack_add` and `stack_remove` open or close a stack for a moment to count its tracks, then put it back. `flatten_stack` opens a closed stack to see what is in it. All three refuse stacks inside stacks and need the Mixer open. `logic_organize` closes open stacks when applying a plan without index overrides.
 - **Tested in Logic Pro 13.** The track color and stack commands in this table were exercised on a real Logic 13 project. Menu and dialog names can differ across versions.
-- **Show the Mixer.** Logic 13 only accepts track selection from the Mixer, so keep the Mixer open in the main window (press X in Logic). If selection still fails, select the tracks yourself and pass `use_selection: true`.
-- **Logic comes to the front.** Logic greys out its color and stack commands while it's in the background, so these commands bring it forward. Picking a color and opening or closing a stack use a real mouse click, because Logic ignores Accessibility presses on those controls. The pointer goes back where it was.
+- **Show the Mixer.** Logic 13 only accepts track selection from the Mixer, so keep the Mixer open in the main window (press X in Logic). `logic_organize` opens it itself and closes it afterwards. If selection still fails, select the tracks yourself and pass `use_selection: true`.
+- **Logic comes to the front.** Logic greys out its color and stack commands while it's in the background, so these commands bring it forward. Picking a color uses a real mouse click, because Logic ignores Accessibility presses there. So do mute, solo, arm and opening or closing a stack while the Mixer is closed. With the Mixer open they use its buttons, and mute, solo and arm leave Logic in the background. The pointer goes back where it was.
 - **Close Logic's dialogs first.** The first MIDI command creates virtual ports. If Logic asks about a port change, use `logic_system dialog_state` to read the prompt and `dialog_respond` with the exact button title to answer it.
 
 ### Compared with other ways to organize Logic
@@ -59,10 +61,10 @@ Notes on how these work:
 | **This server** | Yes | Yes, by category | Folder and summing | Yes |
 | EasyColor | No | Yes, by name or stack | No | No |
 | Logic 13 Assistant | Yes | Yes | Yes | No (Apple Creator Studio only) |
-| MongLong0214/logic-pro-mcp | Yes | No | No | Yes |
+| MongLong0214/logic-pro-mcp | Yes | On a saved copy only | Folder and summing | Yes |
 | rosasynthesiz/logic-pro-mcp | Yes | Yes | No | Yes |
 
-Checked against each tool's own docs in December 2026.
+Checked against each tool's own docs in December 2026. The MongLong0214/logic-pro-mcp row uses its v3.23.2 docs and code.
 
 ## How It Works
 
