@@ -8,8 +8,9 @@ enum ProcessUtils {
 
     /// Returns the running Logic Pro application for a supported bundle ID.
     static func logicProApp() -> NSRunningApplication? {
-        let found = ServerConfig.logicProBundleIDs.lazy
-            .compactMap { NSRunningApplication.runningApplications(withBundleIdentifier: $0).first }.first
+        let found = ServerConfig.logicProBundleIDs.firstValue {
+            NSRunningApplication.runningApplications(withBundleIdentifier: $0).first
+        }
         return lastSeen.withLock { $0.resolve(found) { processPath($0.processIdentifier) } }
     }
 
@@ -128,16 +129,21 @@ enum ProcessUtils {
     /// background, so this is a precondition for both, not an optimisation.
     static func ensureLogicFrontmost() async -> Bool {
         await Frontmost.bring(
-            isInFront: { isLogicProFrontmost }, activate: activateLogicPro,
+            isInFront: {
+                if isLogicProFrontmost { return true }
+                let app = NSWorkspace.shared.frontmostApplication
+                if let name = app?.localizedName, app != logicProApp() { appInFront.withLock { $0 = name } }
+                return false
+            }, activate: activateLogicPro,
             pause: { try? await Task.sleep(for: .seconds($0)) }
         )
     }
 
+    /// The app that was in front of Logic last. Logic can be back for a moment when the answer is written.
+    private static let appInFront = OSAllocatedUnfairLock<String?>(initialState: nil)
+
     /// Why Logic is not in front, after `ensureLogicFrontmost` gave up.
-    static var notInFront: String {
-        let app = NSWorkspace.shared.frontmostApplication
-        return Frontmost.problem(otherApp: isLogicProFrontmost ? nil : app?.localizedName)
-    }
+    static var notInFront: String { Frontmost.problem(otherApp: appInFront.withLock { $0 }) }
 }
 
 /// The app found last. macOS's lookup can come back empty for an app that is running, while another app
@@ -161,22 +167,34 @@ struct LastSeen<App: Sendable>: Sendable {
 enum Frontmost {
     static let seconds = 10.0
 
+    /// The seconds one command may still wait for the front. All its steps share them, so steps that are
+    /// repeated do not add up to minutes.
+    @TaskLocal static var patience: OSAllocatedUnfairLock<Double>?
+
+    static func newPatience() -> OSAllocatedUnfairLock<Double> { OSAllocatedUnfairLock(initialState: seconds) }
+
     /// Whether Logic is in front. Asks for it again when it does not get there within a second.
     static func bring(
         isInFront: () -> Bool, activate: () -> Bool, now: () -> Date = { Date() }, pause: (Double) async -> Void
     ) async -> Bool {
-        let deadline = now().addingTimeInterval(seconds)
+        let start = now()
+        let left = patience?.withLock { $0 } ?? seconds
+        defer {
+            let used = now().timeIntervalSince(start)
+            patience?.withLock { $0 -= used }
+        }
         repeat {
             // Never report success once cancelled, or the caller would act on a
             // request the client no longer wants.
             if Task.isCancelled { return false }
             if isInFront() { return true }
+            guard left > 0 else { return false }
             guard activate() else {
                 Log.error("Could not activate Logic Pro", subsystem: "process")
                 return false
             }
             for _ in 0..<40 where !Task.isCancelled && !isInFront() { await pause(0.025) }
-        } while now() < deadline
+        } while now().timeIntervalSince(start) < left
         return !Task.isCancelled && isInFront()
     }
 
