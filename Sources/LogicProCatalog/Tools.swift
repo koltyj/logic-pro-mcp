@@ -2,7 +2,7 @@ import MCP
 
 public enum ServerInfo {
     public static let name = "logic-pro-mcp"
-    public static let version = "0.2.3"
+    public static let version = "0.3.0"
 }
 
 /// The 9 tools the server lists. Kept free of macOS frameworks so the Linux listing build shares them.
