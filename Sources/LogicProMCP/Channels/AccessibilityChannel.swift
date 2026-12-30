@@ -283,8 +283,14 @@ actor AccessibilityChannel: Channel {
                 return .error("Cannot find the active project's File menu command")
             }
             let before = Self.lastProjectWrite(project)
-            // In the background Logic can accept the command and do nothing.
-            guard await ProcessUtils.ensureLogicFrontmost() else { return .error("\(ProcessUtils.notInFront), so nothing was sent") }
+            // In the background Logic greys out Save, but accepts a press and does nothing. It enables Save a
+            // moment after it came to the front. Close works in the background (measured on Logic 13).
+            if operation == "project.save" {
+                guard await ProcessUtils.ensureLogicFrontmost() else { return .error("\(ProcessUtils.notInFront), so nothing was sent") }
+                guard await AXHelpers.poll(seconds: 3, { AXHelpers.getAttribute(item, kAXEnabledAttribute) == true ? true : nil }) != nil else {
+                    return .error("File > Save is greyed out in Logic right now, so nothing was sent")
+                }
+            }
             guard AXLogicProElements.isMainWindow(main) else { return .error("Logic's front project changed, so nothing was sent") }
             guard AXHelpers.performAction(item, kAXPressAction) else { return .error("Logic did not accept the File menu command") }
             let outcome = await AXHelpers.poll(seconds: 5) { () -> ChannelResult? in

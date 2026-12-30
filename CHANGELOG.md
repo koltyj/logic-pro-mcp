@@ -41,6 +41,10 @@
 - toggle_view mixer and inspector press the button in the toolbar. In Logic 13 they pressed a hidden copy that does nothing.
 - Remembered track colors no longer carry over to another project, and a stack keeps its color when one of its tracks has the same name.
 - Listing MIDI ports no longer creates the server's own ports.
+- Another app that comes to the front no longer stops a command at once. The server asks Logic to come forward again for up to 10 seconds, and then says which app keeps coming forward. Clicks and keystrokes are sent only while Logic is in front.
+- The server no longer says "Logic Pro is not running" while Logic is open. macOS sometimes finds no running Logic at the moment when another app comes forward.
+- `logic_project` save works while another app is in front. Logic accepted the command in the background and did nothing.
+- A bounce that is cancelled or takes too long no longer leaves Logic rendering. The server stops the render and deletes its unfinished file. If it can't be sure that the render has ended, it says so and leaves the file.
 - A bounce sets Format to Interleaved when Logic runs in English. With Split, Logic wrote one file per channel and the bounce timed out. A folder whose name Logic shows in another language no longer cancels the bounce.
 - create_marker waits for the Marker List to show the new marker before it reports a failure.
 - MIDI commands keep working when Logic's windows cannot be read, for example without Accessibility permission.
